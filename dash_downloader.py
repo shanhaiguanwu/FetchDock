@@ -16,6 +16,7 @@ DASH (MPD) 流下载模块
 
 import os
 import re
+import math
 import time
 import shutil
 import threading
@@ -300,16 +301,22 @@ class DashDownloader:
                 bw = int(rep.attrib.get("bandwidth", 0))
                 if bw > best_bw:
                     best_bw = bw
-                    best = {"aset": aset, "rep": rep, "template": tpl, "seglist": seglist}
+                    rep_tpl, rep_seglist = tpl, seglist
+                    for ch in rep:
+                        if local_name(ch.tag) == "SegmentTemplate":
+                            rep_tpl = ch
+                        elif local_name(ch.tag) == "SegmentList":
+                            rep_seglist = ch
+                    best = {"aset": aset, "rep": rep, "template": rep_tpl, "seglist": rep_seglist}
         return best
 
     def _substitute(self, tpl, rep_id, num=None, time_=None, base_url=None):
         s = tpl or ""
         s = s.replace("$RepresentationID$", rep_id)
         if num is not None:
-            s = re.sub(r"\$Number(?:%\d+d)?\$", str(num), s)
+            s = re.sub(r"\$Number(?:%(\d+)d)?\$", lambda m: format(num, (m.group(1) or "") + "d"), s)
         if time_ is not None:
-            s = re.sub(r"\$Time(?:%\d+d)?\$", str(time_), s)
+            s = re.sub(r"\$Time(?:%(\d+)d)?\$", lambda m: format(time_, (m.group(1) or "") + "d"), s)
         if base_url and not s.startswith("http"):
             s = self._resolve(base_url, s)
         return s
@@ -331,7 +338,7 @@ class DashDownloader:
                 if local_name(el.tag) == "MPD":
                     secs = self._iso8601_sec(el.attrib.get("mediaPresentationDuration"))
                     if secs:
-                        return max(1, int(secs * ts / dur))
+                        return max(1, math.ceil(secs * ts / dur))
         return 0
 
     # -------------------- 轨道下载 --------------------
@@ -398,21 +405,29 @@ class DashDownloader:
         self._log("%s 轨: %d 个分片" % (kind, n_seg))
 
         seg_urls = []
-        if "$Time$" in seg_tpl:
+        if re.search(r"\$Time(?:%\d+d)?\$", seg_tpl):
             t = 0
+            timeline = None
             for ch in tpl:
                 if local_name(ch.tag) == "SegmentTimeline":
-                    for s in ch:
-                        if local_name(s.tag) == "S":
-                            t = int(s.attrib.get("t", 0))
-                            break
+                    timeline = ch
                     break
-            for i in range(n_seg):
-                seg_urls.append(self._substitute(seg_tpl, rep_id, time_=t, base_url=self.url))
-                t += duration
+            if timeline is not None:
+                for s in timeline:
+                    if local_name(s.tag) != "S":
+                        continue
+                    t = int(s.attrib.get("t", t))
+                    for _ in range(int(s.attrib.get("r", 0)) + 1):
+                        seg_urls.append(self._substitute(seg_tpl, rep_id, time_=t, base_url=self.url))
+                        t += int(s.attrib["d"])
+            else:
+                for _ in range(n_seg):
+                    seg_urls.append(self._substitute(seg_tpl, rep_id, time_=t, base_url=self.url))
+                    t += duration
         else:
+            start = int(tpl.attrib.get("startNumber", "1"))
             for i in range(n_seg):
-                seg_urls.append(self._substitute(seg_tpl, rep_id, num=i + 1, base_url=self.url))
+                seg_urls.append(self._substitute(seg_tpl, rep_id, num=start + i, base_url=self.url))
         init_url = None
         if init_tpl:
             init_url = self._substitute(init_tpl, rep_id, base_url=self.url)

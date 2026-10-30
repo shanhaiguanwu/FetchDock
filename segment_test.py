@@ -68,6 +68,17 @@ class SegmentTests(unittest.TestCase):
         self.assertEqual(task.get_segments(), [("HLS", 3, 3, "片")])
         self.assertEqual(Path(merged).read_bytes(), b"tststs")
 
+    def test_hls_tasks_do_not_overwrite_each_others_merge_file(self):
+        first = HlsDownloader("https://example.invalid/one.m3u8", self.temp.name)
+        second = HlsDownloader("https://example.invalid/two.m3u8", self.temp.name)
+        with patch("hls_downloader.http_open", side_effect=lambda *a, **k: Response(b"first")):
+            one = first._download_all(["a.ts"], None, 0)
+        with patch("hls_downloader.http_open", side_effect=lambda *a, **k: Response(b"second")):
+            two = second._download_all(["b.ts"], None, 0)
+        self.assertNotEqual(one, two)
+        self.assertEqual(Path(one).read_bytes(), b"first")
+        self.assertEqual(Path(two).read_bytes(), b"second")
+
     def test_dash_counts_media_without_init_and_delegates_on_demand(self):
         task = DashDownloader("https://example.invalid/list.mpd", self.temp.name)
         track = {"rep": ET.Element("Representation", id="test"), "template": object()}

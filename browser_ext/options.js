@@ -27,6 +27,7 @@
   document.getElementById("precheck").addEventListener("change", save);
   document.getElementById("auto-start").addEventListener("change", save);
   document.getElementById("install-command").value = "python native_host.py --install " + chrome.runtime.id;
+  document.getElementById("install-command-packaged").value = '& "$env:LOCALAPPDATA\\Programs\\FetchDock\\FetchDockNative.exe" --install ' + chrome.runtime.id;
   document.getElementById("start-downloader").addEventListener("click", function () {
     var button = this, status = document.getElementById("launch-status");
     button.disabled = true;

@@ -13,9 +13,12 @@ import shutil
 import subprocess
 import threading
 import time
+import sys
+from urllib.parse import urlsplit
 from transfer import redact_log
 
-TDM_BIN = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bin")
+TDM_BIN = os.path.join(os.path.dirname(os.path.abspath(
+    sys.executable if getattr(sys, "frozen", False) else __file__)), "bin")
 
 # 常见视频站点域名（用于 URL 自动识别；未命中也可用 yt-dlp 兜底探测）
 VIDEO_HOSTS = (
@@ -51,11 +54,11 @@ def find_ffmpeg_dir():
 
 def is_video_url(url):
     """URL 是否命中已知视频站点域名。"""
-    low = url.lower()
-    for host in VIDEO_HOSTS:
-        if host in low:
-            return True
-    return False
+    try:
+        hostname = (urlsplit(url).hostname or "").lower()
+    except ValueError:
+        return False
+    return any(hostname == host or hostname.endswith("." + host) for host in VIDEO_HOSTS)
 
 
 class VideoDownloader:
@@ -180,6 +183,7 @@ class VideoDownloader:
             return
         fdir = find_ffmpeg_dir()
         args = [ytdlp, "--no-playlist", "--no-warnings",
+                "--print", "after_move:FETCHDOCK_FILEPATH=%(filepath)s", "--no-quiet",
                 "--newline", "-N", str(self.max_workers),
                 "-f", "bv*+ba/b", "--merge-output-format", "mp4",
                 "-o", os.path.join(self.output_dir, "%(title)s.%(ext)s")]
@@ -236,6 +240,9 @@ class VideoDownloader:
 
     def _parse_line(self, line):
         line = line.strip()
+        if line.startswith("FETCHDOCK_FILEPATH="):
+            self.final_path = line.split("=", 1)[1]
+            return
         m = _PROG_RE.search(line)
         if m:
             pct = float(m.group(1))

@@ -4,7 +4,7 @@ const vm = require("node:vm");
 const fs = require("node:fs");
 const path = require("node:path");
 
-function loadBackground(missingHost = false) {
+function loadBackground(missingHost = false, scanReply = { ok: true, resources: [] }) {
   let ready = false, launches = 0, onMessage;
   const posts = [];
   const event = { addListener() {} };
@@ -21,13 +21,17 @@ function loadBackground(missingHost = false) {
         delete chrome.runtime.lastError;
       }
     },
-    storage: { sync: { async get(defaults) { return defaults; } }, session: {} },
+    storage: { sync: { async get(defaults) { return defaults; } },
+      session: { async get() { return {}; }, async set() {} } },
     cookies: { async getAll() { return [{ name: "session", value: "fake" }]; } },
     notifications: { create() {} },
     contextMenus: { onClicked: event, removeAll() {}, create() {} },
     action: { onClicked: event },
     webRequest: { onBeforeRequest: event, onHeadersReceived: event },
-    tabs: { onUpdated: event, onRemoved: event }
+    tabs: { onUpdated: event, onRemoved: event, async sendMessage() {
+      if (scanReply === null) throw new Error("Receiving end does not exist");
+      return scanReply;
+    } }
   };
   const sandbox = { chrome, importScripts() {}, URL, TextEncoder, AbortController, setTimeout, clearTimeout,
     TDMShared: require("../shared"), TDMClient: require("../tdm-client"),
@@ -45,9 +49,12 @@ function loadBackground(missingHost = false) {
   };
   sandbox.self = sandbox;
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, "../background.js"), "utf8") +
-    "\nglobalThis.testAPI = { sendItems };", sandbox);
+    "\nglobalThis.testAPI = { sendItems, maybeRecord };", sandbox);
   return { ...sandbox.testAPI, posts, launches: () => launches,
-    message: sender => new Promise(resolve => onMessage({ type: "launchForLinkSwift" }, sender, resolve)) };
+    message: sender => new Promise(resolve => onMessage({ type: "launchForLinkSwift" }, sender, resolve)),
+    request: msg => new Promise(resolve => onMessage(msg, {
+      id: "test", url: chrome.runtime.getURL("resources.html")
+    }, resolve)) };
 }
 
 test("real extension background launches once then submits 51 selected tasks in two batches", async () => {
@@ -84,4 +91,27 @@ test("background accepts launch-only messages from its supported top-level conte
     url: "https://pan.baidu.com/disk/main" })).ok, true);
   assert.equal(background.launches(), 1);
   assert.equal(background.posts.length, 0);
+});
+
+test("right-clicking a Hugging Face preview submits the file URL to the downloader", async () => {
+  const background = loadBackground();
+  await background.sendItems([{ url: "https://huggingface.co/org/model/blob/main/config.json" }]);
+  assert.equal(background.posts[0].items[0].url,
+    "https://huggingface.co/org/model/resolve/main/config.json?download=true");
+});
+
+test("missing content scripts report a scan error instead of a successful empty list", async () => {
+  const background = loadBackground(false, null);
+  const result = await background.request({ type: "getResources", tabId: 123 });
+  assert.equal(result.ok, false);
+  assert.match(result.error, /刷新/);
+});
+
+test("resource scans include buffered network resources before the storage flush", async () => {
+  const background = loadBackground(false, null);
+  background.maybeRecord(123, "https://example.test/file.bin", null);
+  const result = await background.request({ type: "getResources", tabId: 123 });
+  assert.equal(result.ok, true);
+  assert.equal(result.merged.length, 1);
+  assert.equal(result.merged[0].url, "https://example.test/file.bin");
 });

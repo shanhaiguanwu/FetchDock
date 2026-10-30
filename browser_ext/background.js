@@ -111,7 +111,7 @@ async function sendItems(items, referer, opts) {
   opts = opts || {};
   const clean = [];
   for (const it of items || []) {
-    const url = it && typeof it.url === "string" ? it.url : "";
+    const url = S.resolveDownloadUrl(it && typeof it.url === "string" ? it.url : "");
     if (!/^https?:\/\//i.test(url)) continue;
     const headers = Object.assign({}, it.headers || {});
     const item = { url, filename: it.filename || "", headers };
@@ -411,16 +411,18 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     (async () => {
       const tabId = msg.tabId;
       let dom = [], blobHint = false, pageUrl = "", title = "";
+      let scanned = false;
       try {
         const r = await chrome.tabs.sendMessage(tabId, { type: "tdm-scan" });
         if (r && r.ok) {
+          scanned = true;
           dom = r.resources || [];
           blobHint = !!r.blobHint;
           pageUrl = r.pageUrl || "";
           title = r.title || "";
         }
       } catch (e) {
-        /* content script 未注入（如 chrome:// 页面）时静默 */
+        /* Report unavailable content scripts after checking network resources. */
       }
       let sniff = [];
       try {
@@ -430,9 +432,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       } catch (e) {
         sniff = [];
       }
+      sniff = S.dedupeResources([].concat(
+        Array.from((sniffBuf.get(tabId) || new Map()).values()), sniff));
       const merged = S.dedupeResources([].concat(dom, sniff));
       sendResponse({
-        ok: true, merged: merged, blobHint: blobHint,
+        ok: scanned || merged.length > 0, merged: merged, blobHint: blobHint,
+        error: scanned ? "" : "无法读取页面，请刷新原网页后重试，并检查扩展的站点访问权限。",
         pageUrl: pageUrl, title: title,
         sniffCount: sniff.length, domCount: dom.length,
       });

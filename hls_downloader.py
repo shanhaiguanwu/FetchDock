@@ -21,6 +21,7 @@ import sys
 import time
 import shutil
 import struct
+import tempfile
 import threading
 import subprocess
 import urllib.parse
@@ -372,7 +373,6 @@ class HlsDownloader:
         地址后重试失败的分片；播放列表本身过期时可走续链命令换新地址。
         """
         tmp_dir = self.output_dir
-        merged_path = os.path.join(tmp_dir, ".hls_merge.tmp.ts")
         n = len(segments)
         with self._lock:
             self._segment_count = n
@@ -447,7 +447,8 @@ class HlsDownloader:
             self._media_url = new_media
             self._log("已获取新的分片地址，继续下载剩余 %d 个分片" % len(failed))
 
-        with open(merged_path, "wb") as out:
+        descriptor, merged_path = tempfile.mkstemp(prefix=".hls_merge_", suffix=".ts", dir=tmp_dir)
+        with os.fdopen(descriptor, "wb") as out:
             for i, r in enumerate(results):
                 if r is None:
                     raise IOError("分片 %d 未返回数据" % i)

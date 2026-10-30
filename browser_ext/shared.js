@@ -70,7 +70,20 @@
   }
 
   function isDownloadable(url) {
-    return DOWNLOADABLE_CATS.indexOf(classify(url)) >= 0;
+    return DOWNLOADABLE_CATS.indexOf(classify(url)) >= 0 ||
+      /^https?:\/\/huggingface\.co\/(?:datasets\/|spaces\/)?[^/]+\/[^/]+\/resolve\/[^/]+\/.+/.test(url);
+  }
+
+  function resolveDownloadUrl(value) {
+    try {
+      var url = new URL(value);
+      if (url.hostname !== "huggingface.co" || !/^https?:$/.test(url.protocol) ||
+          !/^\/(?:datasets\/|spaces\/)?[^/]+\/[^/]+\/(?:blob|resolve)\/[^/]+\/.+/.test(url.pathname)) return value;
+      url.pathname = url.pathname.replace(/^(\/(?:datasets\/|spaces\/)?[^/]+\/[^/]+)\/blob\//, "$1/resolve/");
+      url.searchParams.set("download", "true");
+      url.hash = "";
+      return url.href;
+    } catch (_) { return value; }
   }
 
   /** 从 URL 推导文件名（解码 %xx；取不到时返回 "download"）。 */
@@ -141,6 +154,7 @@
     getExt: getExt,
     classify: classify,
     isDownloadable: isDownloadable,
+    resolveDownloadUrl: resolveDownloadUrl,
     filenameFromUrl: filenameFromUrl,
     formatSize: formatSize,
     dedupeResources: dedupeResources,

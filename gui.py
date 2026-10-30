@@ -123,7 +123,7 @@ def human_eta(sec):
 
 def detect_kind(url):
     """根据 URL 后缀/域名自动判断下载类型。"""
-    low = url.lower().split("?")[0]
+    low = url.lower().split("#", 1)[0].split("?", 1)[0]
     if low.endswith(".m3u8"):
         return "hls"
     if low.endswith(".mpd"):

@@ -1,5 +1,7 @@
 # FetchDock
 
+Windows 安装包与便携版见 [GitHub Releases](https://github.com/shanhaiguanwu/Codex_workspace/releases/tag/FetchDock-v2.0.1)。安装包已包含 Python、tkinter 与视频工具；浏览器扩展的安装包版注册步骤见 [release/INSTALL.md](release/INSTALL.md)。源码运行方式如下。
+
 本机多线程下载器与网盘浏览器助手。扩展已整合 LinkSwift 的网盘适配：在网页勾选文件后点击推送，即可启动桌面下载器、获取直链并添加任务，**无需篡改猴或脚本猫**。
 
 版本：**2.0.0**。运行方式：Windows 桌面程序 + Edge/Chrome 扩展；本地桥接仅监听 127.0.0.1。
@@ -61,11 +63,13 @@ python gui.py
 ```powershell
 npm ci                     # 仅开发测试需要，固定 jsdom 开发依赖
 npm test                   # 浏览器逻辑、集成 DOM 与选择项固件
-python -m unittest -v test_transfer test_cloud_request
+python -m unittest -v test_transfer test_cloud_request test_media
 python smoke_test.py       # 完整本地下载/队列/续链/代理冒烟
 python segment_test.py
 python tools/build_cloud.py --check
 ```
+
+全格式识别、批量推送和实际下载验证见 [FORMAT_VERIFICATION.md](FORMAT_VERIFICATION.md)。安装 ffmpeg、ffprobe、yt-dlp 与测试依赖后运行 `node format_test.cjs`；如 `python` 不在 PATH，可通过 `FETCHDOCK_TEST_PYTHON` 指定解释器路径。测试使用隔离设置与本机服务，结果保存在 `.hallmark/formats-*/results.json`。
 
 如需真实 GUI 启动联调：
 

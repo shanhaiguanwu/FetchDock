@@ -11,7 +11,7 @@ import time
 import urllib.request
 
 HOST_NAME = "com.tdm.downloader"
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(sys.executable if getattr(sys, "frozen", False) else __file__).resolve().parent
 
 
 @contextlib.contextmanager
@@ -60,11 +60,15 @@ def launch_downloader():
         port = find_bridge()
         if port:
             return {"ok": True, "port": port}
-        executable = Path(sys.executable).with_name("pythonw.exe")
-        if not executable.exists():
-            executable = Path(sys.executable)
+        if getattr(sys, "frozen", False):
+            command = [str(ROOT / "FetchDock.exe")]
+        else:
+            executable = Path(sys.executable).with_name("pythonw.exe")
+            if not executable.exists():
+                executable = Path(sys.executable)
+            command = [str(executable), str(ROOT / "gui.py")]
         env = dict(os.environ, TDM_BROWSER_START="1")
-        process = subprocess.Popen([str(executable), str(ROOT / "gui.py")],
+        process = subprocess.Popen(command,
                                    cwd=str(ROOT), env=env,
                                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                    stderr=subprocess.DEVNULL,
@@ -127,12 +131,15 @@ def install(extension_ids):
     import tkinter  # Fail before registering an interpreter unable to run the GUI.
     directory = ROOT / ".native-host"
     directory.mkdir(exist_ok=True)
-    launcher = directory / "launch.cmd"
-    # cmd expands percent signs even inside quotes.
-    python = sys.executable.replace("%", "%%")
-    script = str(Path(__file__).resolve()).replace("%", "%%")
-    launcher.write_text('@echo off\nchcp 65001 >nul\n"%s" -u "%s" %%*\n' % (python, script),
-                        encoding="utf-8")
+    if getattr(sys, "frozen", False):
+        launcher = Path(sys.executable).resolve()
+    else:
+        launcher = directory / "launch.cmd"
+        # cmd expands percent signs even inside quotes.
+        python = sys.executable.replace("%", "%%")
+        script = str(Path(__file__).resolve()).replace("%", "%%")
+        launcher.write_text('@echo off\nchcp 65001 >nul\n"%s" -u "%s" %%*\n' % (python, script),
+                            encoding="utf-8")
     manifest_path = directory / (HOST_NAME + ".json")
     origins = {"chrome-extension://%s/" % value for value in extension_ids}
     if manifest_path.exists():

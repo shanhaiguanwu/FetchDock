@@ -1,0 +1,33 @@
+param(
+    [string]$Python = 'python',
+    [string]$Iscc = "$PSScriptRoot\..\.publish\tools\InnoSetup\ISCC.exe"
+)
+$ErrorActionPreference = 'Stop'
+$projectRoot = Split-Path $PSScriptRoot -Parent
+Set-Location -LiteralPath $projectRoot
+& $Python -m PyInstaller --noconfirm --clean --distpath .publish\dist --workpath .publish\work release\FetchDock.spec
+if ($LASTEXITCODE -ne 0) { throw 'PyInstaller failed' }
+$stage = Join-Path $projectRoot '.publish\dist\FetchDock'
+Copy-Item -LiteralPath 'browser_ext' -Destination $stage -Recurse -Force
+New-Item -ItemType Directory -Path "$stage\bin","$stage\licenses" -Force | Out-Null
+foreach ($tool in @('ffmpeg.exe','ffprobe.exe','yt-dlp.exe','FFmpeg-LICENSE.txt','yt-dlp-LICENSE.txt','yt-dlp-THIRD_PARTY_LICENSES.txt')) {
+    Copy-Item -LiteralPath (Join-Path 'bin' $tool) -Destination "$stage\bin" -Force
+}
+foreach ($file in @('LICENSE','ATTRIBUTION.md','FORMAT_VERIFICATION.md')) {
+    Copy-Item -LiteralPath $file -Destination $stage -Force
+}
+Copy-Item -LiteralPath 'release\INSTALL.md','release\THIRD_PARTY.md' -Destination $stage -Force
+$prefix = & $Python -c 'import sys; print(sys.prefix)'
+Copy-Item -LiteralPath (Join-Path $prefix 'LICENSE.txt') -Destination "$stage\licenses\Python-LICENSE.txt" -Force
+$cryptoLicense = & $Python -c 'import importlib.metadata as m; d=m.distribution("pycryptodome"); print(d.locate_file(next(f for f in d.files if str(f).endswith("licenses/LICENSE.rst"))).parent)'
+Copy-Item -LiteralPath $cryptoLicense -Destination "$stage\licenses\pycryptodome" -Recurse -Force
+$additionalLicenses = & $Python -c 'import importlib.metadata as m, json; print(json.dumps([{"package": n, "path": str(d.locate_file(f))} for n in ("pyinstaller", "cffi", "pycparser") for d in [m.distribution(n)] for f in d.files if any(x in str(f).lower() for x in ("license", "copying")) and not str(f).endswith(".py")]))' | ConvertFrom-Json
+foreach ($license in $additionalLicenses) {
+    $licenseDir = Join-Path "$stage\licenses" $license.package
+    New-Item -ItemType Directory -Path $licenseDir -Force | Out-Null
+    Copy-Item -LiteralPath $license.path -Destination $licenseDir -Force
+}
+& $Iscc release\FetchDock.iss
+if ($LASTEXITCODE -ne 0) { throw 'Inno Setup failed' }
+Compress-Archive -Path "$stage\*" -DestinationPath '.publish\artifacts\FetchDock-2.0.1-windows-x64-portable.zip' -Force
+Write-Output 'Installer and portable archive are in .publish\artifacts.'

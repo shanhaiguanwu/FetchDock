@@ -21,8 +21,9 @@
   });
 
   function toAbs(u) {
+    if (!u || !u.trim()) return "";
     try {
-      return new URL(u, location.href).href;
+      return new URL(u, document.baseURI).href;
     } catch (e) {
       return "";
     }
@@ -54,22 +55,30 @@
     var links = document.querySelectorAll("a[href]");
     for (var i = 0; i < links.length && out.length < LIMIT; i++) {
       var a = links[i];
-      var href = toAbs(a.getAttribute("href"));
+      var original = toAbs(a.getAttribute("href"));
+      var href = S.resolveDownloadUrl(original);
       if (!usable(href)) continue;
       var cat = S.classify(href);
       var hasDl = a.hasAttribute("download");
-      if (S.DOWNLOADABLE_CATS.indexOf(cat) >= 0 || hasDl) {
+      if (S.isDownloadable(href) || hasDl) {
         var dlName = (a.getAttribute("download") || "").trim();
         add(href, cat, dlName, "dom");
       }
+    }
+
+    // shortcut: scan rendered Hub files only; use paginated Hub listing for whole-repository downloads.
+    if (location.hostname === "huggingface.co" &&
+        /^\/(?:datasets\/|spaces\/)?[^/]+\/[^/]+\/tree\//.test(location.pathname)) {
+      return { ok: true, resources: out, blobHint: false,
+        pageUrl: location.href, title: document.title || "" };
     }
 
     // 2) 图片（跳过小图标）
     var imgs = document.querySelectorAll("img");
     for (var j = 0; j < imgs.length && out.length < LIMIT; j++) {
       var img = imgs[j];
-      var src = toAbs(img.currentSrc || img.src ||
-        img.getAttribute("data-src") || "");
+      var src = toAbs(img.currentSrc || img.getAttribute("data-src") ||
+        img.getAttribute("data-original") || img.getAttribute("src") || "");
       if (!usable(src)) continue;
       var w = img.naturalWidth || img.width || 0;
       if (w > 0 && w < 64) continue;
@@ -81,7 +90,7 @@
     for (var k = 0; k < medias.length && out.length < LIMIT; k++) {
       var v = medias[k];
       var vcat = v.tagName === "VIDEO" ? "video" : "audio";
-      var vsrc = toAbs(v.currentSrc || v.src || "");
+      var vsrc = toAbs(v.currentSrc || v.getAttribute("src") || "");
       if (vsrc && vsrc.indexOf("blob:") === 0) blobHint = true;
       if (usable(vsrc)) add(vsrc, vcat, "", "dom");
       var sources = v.querySelectorAll("source[src]");

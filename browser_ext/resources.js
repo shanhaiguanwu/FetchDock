@@ -60,7 +60,7 @@
     chrome.runtime.sendMessage({ type: "getResources", tabId: tabId },
       function (resp) {
         if (!resp || !resp.ok) {
-          empty.textContent = "扫描失败：无法读取页面资源（该页面可能不允许扩展访问）。";
+          empty.textContent = resp && resp.error || "扫描失败：无法读取页面资源（该页面可能不允许扩展访问）。";
           return;
         }
         allItems = resp.merged || [];

@@ -72,3 +72,15 @@ test("extractUrl：从文本提取首个链接", () => {
   assert.equal(S.extractUrl("没有链接"), "");
   assert.equal(S.extractUrl(""), "");
 });
+
+test("resolveDownloadUrl converts only Hugging Face file routes and preserves revisions and queries", () => {
+  for (const prefix of ["org/model", "datasets/org/data", "spaces/org/app"]) {
+    assert.equal(S.resolveDownloadUrl("https://huggingface.co/" + prefix + "/blob/dev%2Fbranch/folder/config.json?x=1#L2"),
+      "https://huggingface.co/" + prefix + "/resolve/dev%2Fbranch/folder/config.json?x=1&download=true");
+  }
+  for (const url of ["https://example.test/org/model/blob/main/file.bin",
+    "https://huggingface.co.evil.test/org/model/blob/main/file.bin",
+    "https://huggingface.co/org/model/tree/main", "not a url"]) {
+    assert.equal(S.resolveDownloadUrl(url), url);
+  }
+});

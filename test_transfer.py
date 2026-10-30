@@ -22,6 +22,26 @@ from transfer import normalize_item, redact_log
 
 
 class TransferTests(unittest.TestCase):
+    def test_frozen_launcher_uses_sibling_gui(self):
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(native_host, "ROOT", Path(directory)), \
+                patch.object(native_host.sys, "frozen", True, create=True), \
+                patch.object(native_host, "find_bridge", side_effect=[0, 16789]), \
+                patch.object(native_host.subprocess, "Popen") as start:
+            self.assertEqual(native_host.launch_downloader(), {"ok": True, "port": 16789})
+            self.assertEqual(start.call_args.args[0], [str(Path(directory) / "FetchDock.exe")])
+
+    def test_frozen_install_uses_console_native_executable(self):
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(native_host, "ROOT", Path(directory)), \
+                patch.object(native_host.sys, "frozen", True, create=True), \
+                patch.object(native_host.sys, "executable", str(Path(directory) / "FetchDockNative.exe")), \
+                patch("winreg.CreateKey"), patch("winreg.SetValueEx") as register:
+            native_host.install(["a" * 32])
+            manifest = json.loads((Path(directory) / ".native-host" / "com.tdm.downloader.json").read_text(encoding="utf-8"))
+            self.assertEqual(manifest["path"], str(Path(directory) / "FetchDockNative.exe"))
+            self.assertEqual(register.call_count, 2)
+
     def test_headers_are_validated_without_destroying_credentials(self):
         item = normalize_item({"url": "https://example.com/a", "headers": {
             "cookie": "session=fake", "user-agent": "PanUA", "referer": "",
