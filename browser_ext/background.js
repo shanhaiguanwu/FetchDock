@@ -1,0 +1,461 @@
+/**
+ * 多线程下载器助手 · 后台逻辑（Manifest V3 service worker）
+ * ============================================================
+ * - 右键菜单：下载链接 / 图片 / 媒体，抓取本页可下载资源
+ * - 网络嗅探：记录页面加载中出现的媒体/文件请求（mp4 / m3u8 / mpd / zip / pdf 等）
+ * - 与下载器通信：本地桥接服务（127.0.0.1 的 16788-16797 端口）
+ */
+importScripts("shared.js", "tdm-client.js", "cloud-background.js");
+
+const S = self.TDMShared;
+const BRIDGE_PORTS = [16788, 16789, 16790, 16791, 16792, 16793, 16794,
+  16795, 16796, 16797];
+
+// ===========================================================================
+// 与下载器（本地桥接服务）通信
+// ===========================================================================
+
+const transport = self.TDMClient.create(async (url, options) => {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), options.timeout);
+  try {
+    const response = await fetch(url, {
+      method: options.method || "GET",
+      ...(options.body ? { body: options.body, headers: { "Content-Type": "application/json" } } : {}),
+      signal: ctrl.signal, cache: "no-store",
+    });
+    if (!response.ok) throw new Error("下载器返回异常");
+    return await response.json();
+  } finally { clearTimeout(timer); }
+}, async () => {
+  const settings = await chrome.storage.sync.get({ tdm_auto_start: true });
+  if (!settings.tdm_auto_start) throw new Error("下载器未启动，请打开下载器或在扩展设置中开启自动启动。");
+  return new Promise((resolve, reject) => {
+    chrome.runtime.sendNativeMessage("com.tdm.downloader", { action: "launch" }, response => {
+      if (chrome.runtime.lastError) {
+        reject(new Error("本机启动器不可用，请在扩展设置页查看一次性安装命令。"));
+      } else resolve(response);
+    });
+  });
+});
+async function findBridgePort() { return transport.find(); }
+self.TDMCloud.attach(chrome, S, transport);
+
+/** 读取选项：是否附带 Cookie（默认开）。 */
+async function getSendCookies() {
+  try {
+    const v = await chrome.storage.sync.get({ tdm_send_cookies: true });
+    return v.tdm_send_cookies !== false;
+  } catch (e) {
+    return true;
+  }
+}
+
+/** 读取选项：是否做安全检查（默认开）。 */
+async function getPrecheck() {
+  try {
+    const v = await chrome.storage.sync.get({ tdm_precheck: true });
+    return v.tdm_precheck !== false;
+  } catch (e) {
+    return true;
+  }
+}
+
+const cookieCache = new Map(); // origin -> {t, v}（60 秒内复用）
+
+/** 收集某 URL 的浏览器 Cookie（受选项控制；失败返回空串）。 */
+async function collectCookies(url) {
+  try {
+    if (!(await getSendCookies())) return "";
+    let key = url;
+    try {
+      key = new URL(url).origin;
+    } catch (e) {
+      /* 用原串作 key */
+    }
+    const now = Date.now();
+    const hit = cookieCache.get(key);
+    if (hit && now - hit.t < 60000) return hit.v;
+    const cookies = await chrome.cookies.getAll({ url });
+    const v = cookies && cookies.length
+      ? cookies.map((c) => c.name + "=" + c.value).join("; ")
+      : "";
+    cookieCache.set(key, { t: now, v });
+    return v;
+  } catch (e) {
+    return "";
+  }
+}
+
+function notify(message, isError) {
+  try {
+    chrome.notifications.create({
+      type: "basic",
+      iconUrl: "icons/icon128.png",
+      title: "多线程下载器",
+      message: String(message).slice(0, 250),
+      priority: isError ? 2 : 0,
+    });
+  } catch (e) {
+    /* 通知失败不影响主流程 */
+  }
+}
+
+/**
+ * 把资源列表发给下载器。
+ * @param items   [{url, filename?}]
+ * @param referer 来源页面 URL（防盗链用）
+ * @param opts    {check: bool} 是否请求下载器做「网页链接」安全检查
+ */
+async function sendItems(items, referer, opts) {
+  opts = opts || {};
+  const clean = [];
+  for (const it of items || []) {
+    const url = it && typeof it.url === "string" ? it.url : "";
+    if (!/^https?:\/\//i.test(url)) continue;
+    const headers = Object.assign({}, it.headers || {});
+    const item = { url, filename: it.filename || "", headers };
+    if (!Object.keys(headers).some(k => k.toLowerCase() === "referer")) item.referer = referer || "";
+    if (!Object.keys(headers).some(k => k.toLowerCase() === "cookie")) {
+      const cookie = await collectCookies(url);
+      if (cookie) item.cookie = cookie;
+    }
+    clean.push(item);
+  }
+  if (!clean.length) return { ok: false, error: "没有有效的下载地址", results: [] };
+  try {
+    const data = await transport.push(clean, {
+      skip_check: !(opts.check !== false && await getPrecheck())
+    });
+    reportResults(data);
+    return data;
+  } catch (e) {
+    const error = e.message || "提交失败，请查看下载器。";
+    notify(error, true);
+    return { ok: false, error, results: [] };
+  }
+}
+
+function reportResults(data) {
+  const results = (data && data.results) || [];
+  const okList = results.filter((r) => r.ok);
+  const badList = results.filter((r) => !r.ok);
+  const parts = [];
+  if (okList.length === 1) {
+    const r = okList[0];
+    parts.push("已提交：" + S.filenameFromUrl(r.url) +
+      (r.size ? "（" + S.formatSize(r.size) + "）" : ""));
+  } else if (okList.length > 1) {
+    parts.push("已提交 " + okList.length + " 个任务");
+  }
+  if (badList.length) {
+    let m = badList[0].message || badList[0].reason || "未知原因";
+    if (badList.length > 1) {
+      m += "（另有 " + (badList.length - 1) + " 个未添加）";
+    }
+    parts.push(m);
+  }
+  if (!parts.length) parts.push(data.error || "没有可提交的任务");
+  notify(parts.join("；"), okList.length === 0);
+}
+
+// ===========================================================================
+// 右键菜单
+// ===========================================================================
+
+function setupMenus() {
+  chrome.contextMenus.removeAll(() => {
+    chrome.contextMenus.create({
+      id: "tdm-root", title: "多线程下载器", contexts: ["all"],
+    });
+    chrome.contextMenus.create({
+      id: "tdm-dl-link", parentId: "tdm-root",
+      title: "下载此链接", contexts: ["link"],
+    });
+    chrome.contextMenus.create({
+      id: "tdm-dl-image", parentId: "tdm-root",
+      title: "下载此图片", contexts: ["image"],
+    });
+    chrome.contextMenus.create({
+      id: "tdm-dl-media", parentId: "tdm-root",
+      title: "下载此媒体（视频/音频）", contexts: ["video", "audio"],
+    });
+    chrome.contextMenus.create({
+      id: "tdm-dl-selection", parentId: "tdm-root",
+      title: "下载选中文本中的链接", contexts: ["selection"],
+    });
+    chrome.contextMenus.create({
+      id: "tdm-sep", parentId: "tdm-root", type: "separator",
+      contexts: ["all"],
+    });
+    chrome.contextMenus.create({
+      id: "tdm-grab", parentId: "tdm-root",
+      title: "抓取本页可下载资源…", contexts: ["all"],
+    });
+  });
+}
+
+chrome.runtime.onInstalled.addListener(setupMenus);
+chrome.runtime.onStartup.addListener(setupMenus);
+
+chrome.contextMenus.onClicked.addListener((info, tab) => {
+  handleMenuClick(info, tab).catch((e) => {
+    notify("操作失败：" + (e && e.message ? e.message : e), true);
+  });
+});
+
+async function handleMenuClick(info, tab) {
+  const pageUrl = info.frameUrl || info.pageUrl || (tab && tab.url) || "";
+  switch (info.menuItemId) {
+    case "tdm-root":
+    case "tdm-grab":
+      openResourcesPage(tab);
+      return;
+    case "tdm-dl-link":
+      if (!info.linkUrl) {
+        notify("没有识别到链接地址", true);
+        return;
+      }
+      await sendItems([{ url: info.linkUrl }], pageUrl, { check: true });
+      return;
+    case "tdm-dl-image":
+      if (!info.srcUrl || !/^https?:/i.test(info.srcUrl)) {
+        notify("这张图片没有可直接下载的地址", true);
+        return;
+      }
+      await sendItems([{ url: info.srcUrl }], pageUrl, { check: false });
+      return;
+    case "tdm-dl-media":
+      if (!info.srcUrl || !/^https?:/i.test(info.srcUrl)) {
+        notify("该媒体是流式播放（blob），请点「抓取本页可下载资源…」从嗅探结果中获取真实地址", true);
+        return;
+      }
+      await sendItems([{ url: info.srcUrl }], pageUrl, { check: false });
+      return;
+    case "tdm-dl-selection": {
+      const url = S.extractUrl(info.selectionText || "");
+      if (!url) {
+        notify("选中的文本里没有找到网址", true);
+        return;
+      }
+      await sendItems([{ url: url }], pageUrl, { check: true });
+      return;
+    }
+    default:
+      return;
+  }
+}
+
+/** 打开「抓取本页可下载资源」页面。 */
+function openResourcesPage(tab) {
+  const tabId = tab && tab.id !== undefined ? tab.id : "";
+  chrome.tabs.create({
+    url: chrome.runtime.getURL("resources.html") + "?tab=" + tabId,
+  });
+}
+
+// 点击工具栏图标 = 抓取当前页资源
+chrome.action.onClicked.addListener((tab) => {
+  openResourcesPage(tab);
+});
+
+// ===========================================================================
+// 网络嗅探（webRequest 观察者模式，记录页面上的媒体/文件请求）
+// ===========================================================================
+
+const sniffBuf = new Map(); // tabId -> Map(url -> item)
+let flushTimer = null;
+
+function maybeRecord(tabId, url, hdr) {
+  if (!/^https?:/i.test(url)) return;
+  if (/^https?:\/\/(127\.0\.0\.1|localhost)[:/]/i.test(url)) return;
+  const cat = S.classify(url);
+  let take = S.DOWNLOADABLE_CATS.indexOf(cat) >= 0;
+  if (!take && hdr) {
+    const ct = (hdr.ctype || "").toLowerCase();
+    const cd = (hdr.cdisp || "").toLowerCase();
+    if (ct.indexOf("video/") === 0 || ct.indexOf("audio/") === 0) {
+      take = true;
+    } else if (cd.indexOf("attachment") >= 0) {
+      take = true;
+    }
+  }
+  if (!take) return;
+  let m = sniffBuf.get(tabId);
+  if (!m) {
+    m = new Map();
+    sniffBuf.set(tabId, m);
+  }
+  const old = m.get(url);
+  if (old) {
+    if (hdr) {
+      if (hdr.size) old.size = hdr.size;
+      if (hdr.ctype) old.ctype = hdr.ctype;
+    }
+    return;
+  }
+  m.set(url, {
+    url: url,
+    category: cat,
+    size: (hdr && hdr.size) || 0,
+    ctype: (hdr && hdr.ctype) || "",
+    name: S.filenameFromUrl(url),
+    from: "sniff",
+    time: Date.now(),
+  });
+  scheduleFlush();
+}
+
+function scheduleFlush() {
+  if (flushTimer) return;
+  flushTimer = setTimeout(async () => {
+    flushTimer = null;
+    for (const tabId of Array.from(sniffBuf.keys())) {
+      try {
+        await flushTab(tabId);
+      } catch (e) {
+        /* 忽略单个 tab 的写入失败 */
+      }
+    }
+  }, 600);
+}
+
+/** 把内存缓冲合并写入 chrome.storage.session（service worker 休眠不丢）。 */
+async function flushTab(tabId) {
+  const m = sniffBuf.get(tabId);
+  if (!m) return;
+  const key = "sniff:" + tabId;
+  let cur = [];
+  try {
+    const got = await chrome.storage.session.get(key);
+    cur = got[key] || [];
+  } catch (e) {
+    cur = [];
+  }
+  const merged = new Map();
+  for (const it of cur) merged.set(it.url, it);
+  for (const [u, it] of m) merged.set(u, it);
+  let list = Array.from(merged.values());
+  if (list.length > 200) list = list.slice(-200);
+  await chrome.storage.session.set({ [key]: list });
+}
+
+chrome.webRequest.onBeforeRequest.addListener(
+  (d) => {
+    if (d.tabId < 0) return;
+    maybeRecord(d.tabId, d.url, null);
+  },
+  { urls: ["<all_urls>"], types: ["media", "xmlhttprequest", "other"] }
+);
+
+chrome.webRequest.onHeadersReceived.addListener(
+  (d) => {
+    if (d.tabId < 0) return;
+    const h = {};
+    for (const hd of d.responseHeaders || []) {
+      h[(hd.name || "").toLowerCase()] = hd.value || "";
+    }
+    let size = 0;
+    const cl = parseInt(h["content-length"] || "0", 10);
+    if (cl > 0) size = cl;
+    maybeRecord(d.tabId, d.url, {
+      ctype: h["content-type"] || "",
+      cdisp: h["content-disposition"] || "",
+      size: size,
+    });
+  },
+  { urls: ["<all_urls>"], types: ["media", "xmlhttprequest", "other"] },
+  ["responseHeaders"]
+);
+
+// 页面新导航/关闭时清空该 tab 的记录
+chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
+  if (changeInfo.status === "loading") {
+    sniffBuf.delete(tabId);
+    chrome.storage.session.remove("sniff:" + tabId).catch(() => {});
+  }
+});
+
+chrome.tabs.onRemoved.addListener((tabId) => {
+  sniffBuf.delete(tabId);
+  chrome.storage.session.remove("sniff:" + tabId).catch(() => {});
+});
+
+// ===========================================================================
+// 消息接口（资源页面 / content script）
+// ===========================================================================
+
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (!msg || !msg.type) return;
+
+  if (msg.type === "launchForLinkSwift") {
+    if (sender.id !== chrome.runtime.id || !sender.tab || sender.frameId !== 0 ||
+        !S.isLinkSwiftPage(sender.url)) {
+      sendResponse({ ok: false });
+      return;
+    }
+    transport.ensure().then(port => sendResponse({ ok: true, port }))
+      .catch(() => sendResponse({ ok: false }));
+    return true;
+  }
+
+  if (msg.type === "startDownloader") {
+    if (sender.id !== chrome.runtime.id || !sender.url ||
+        !sender.url.startsWith(chrome.runtime.getURL(""))) return;
+    transport.ensure().then(port => sendResponse({ ok: true, port }))
+      .catch(e => sendResponse({ ok: false, error: e.message }));
+    return true;
+  }
+
+  if (msg.type === "getResources") {
+    (async () => {
+      const tabId = msg.tabId;
+      let dom = [], blobHint = false, pageUrl = "", title = "";
+      try {
+        const r = await chrome.tabs.sendMessage(tabId, { type: "tdm-scan" });
+        if (r && r.ok) {
+          dom = r.resources || [];
+          blobHint = !!r.blobHint;
+          pageUrl = r.pageUrl || "";
+          title = r.title || "";
+        }
+      } catch (e) {
+        /* content script 未注入（如 chrome:// 页面）时静默 */
+      }
+      let sniff = [];
+      try {
+        const key = "sniff:" + tabId;
+        const got = await chrome.storage.session.get(key);
+        sniff = got[key] || [];
+      } catch (e) {
+        sniff = [];
+      }
+      const merged = S.dedupeResources([].concat(dom, sniff));
+      sendResponse({
+        ok: true, merged: merged, blobHint: blobHint,
+        pageUrl: pageUrl, title: title,
+        sniffCount: sniff.length, domCount: dom.length,
+      });
+    })();
+    return true;
+  }
+
+  if (msg.type === "sendToDownloader") {
+    (async () => {
+      const data = await sendItems(msg.items || [], msg.referer || "",
+        { check: !!msg.check });
+      sendResponse(data || { ok: false, error: "send failed", results: [] });
+    })();
+    return true;
+  }
+
+  if (msg.type === "pingBridge") {
+    (async () => {
+      const port = await findBridgePort();
+      sendResponse({ ok: !!port, port: port });
+    })();
+    return true;
+  }
+
+  return undefined;
+});

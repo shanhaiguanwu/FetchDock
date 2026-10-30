@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>FetchDock 下载助手 · 设置</title>
+<style>
+  body {
+    font-family: "Microsoft YaHei", "Segoe UI", system-ui, sans-serif;
+    font-size: 14px; color: #26303f; background: #f5f7fb;
+    margin: 0; padding: 20px;
+  }
+  .card {
+    background: #fff; border: 1px solid #e3e8f2; border-radius: 12px;
+    padding: 18px 20px; max-width: 560px;
+  }
+  h1 { font-size: 16px; margin: 0 0 4px; }
+  .sub { color: #7a8698; font-size: 12.5px; margin-bottom: 16px; }
+  .opt { margin: 14px 0; line-height: 1.6; }
+  .opt label { display: flex; gap: 10px; align-items: flex-start; cursor: pointer; }
+  .opt input[type="checkbox"] { margin-top: 3px; width: 16px; height: 16px; accent-color: #2f6ff5; }
+  .opt .desc { color: #7a8698; font-size: 12.5px; }
+  #saved { color: #1a7f45; margin-left: 10px; font-size: 12.5px; visibility: hidden; }
+</style>
+</head>
+<body>
+<div class="card">
+  <h1>FetchDock 下载助手 · 设置</h1>
+  <div class="sub">修改后自动保存，立即生效。</div>
+  <p>已内置 LinkSwift 网盘适配。停用旧用户脚本并刷新网盘页面后，可直接勾选文件推送，无需脚本管理器。</p>
+
+  <div class="opt">
+    <label>
+      <input type="checkbox" id="send-cookies">
+      <span>
+        <b>发送任务时附带浏览器 Cookie（登录状态）</b><br>
+        <span class="desc">
+          很多站点（论坛附件、网盘直链）需要登录才能下载，带上 Cookie 才能成功。
+          Cookie 经本机下载器用于向目标站点下载；未完成任务的恢复文件会保存这些凭据，请勿分享。
+        </span>
+      </span>
+    </label>
+  </div>
+
+  <div class="opt">
+    <label>
+      <input type="checkbox" id="precheck">
+      <span>
+        <b>对「下载此链接」做安全检查</b><br>
+        <span class="desc">
+          右键下载单个链接时，先让下载器看一眼：如果它其实是个普通网页（不是文件），
+          会提示并跳过，避免误把网页当文件下载。关闭后一律直接交给下载器。
+        </span>
+      </span>
+      <span id="saved">已保存 ✓</span>
+    </label>
+  </div>
+  <div class="opt">
+    <label><input type="checkbox" id="auto-start"><span><b>提交任务时自动启动下载器</b><br>
+      <span class="desc">首次在下载器目录执行下方命令注册本机启动器，无需管理员权限。支持 Windows Chrome/Edge。</span></span></label>
+    <p>一次性安装命令（在下载器目录的终端执行）：</p>
+    <input id="install-command" readonly aria-label="启动器安装命令" style="width:100%;box-sizing:border-box">
+    <p><button id="start-downloader">启动 / 连接下载器</button> <span id="launch-status" role="status"></span></p>
+  </div>
+</div>
+
+<script src="options.js"></script>
+</body>
+</html>

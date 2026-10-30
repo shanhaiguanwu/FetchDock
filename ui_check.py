@@ -1,0 +1,227 @@
+"""Native UI checks; isolated settings, no downloads and no browser bridge.
+
+python ui_check.py                 # test redesigned UI and save screenshots
+python ui_check.py --before        # capture the backed-up original UI
+"""
+
+import argparse
+import importlib.util
+import os
+from pathlib import Path
+import tempfile
+import time
+from unittest.mock import patch
+
+import gui
+from downloader import DownloadTask
+from ui_theme import COLORS
+
+
+ROOT = Path(__file__).resolve().parent
+
+
+def capture(app, path):
+    # Pillow is optional and only used to capture our test window.
+    try:
+        from PIL import ImageGrab
+    except ImportError:
+        print("Screenshot skipped: optional Pillow is not installed")
+        return
+    app.lift()
+    app.attributes("-topmost", True)
+    app.update()
+    time.sleep(0.15)
+    ImageGrab.grab(bbox=(app.winfo_rootx(), app.winfo_rooty(),
+                        app.winfo_rootx() + app.winfo_width(),
+                        app.winfo_rooty() + app.winfo_height())).save(path)
+    app.attributes("-topmost", False)
+
+
+def check_refresh(app, output_dir):
+    """Stable rows must stay untouched; log bursts must yield without data loss."""
+    for index in range(len(app.tasks), 200):
+        task = DownloadTask("https://example.invalid/%d.bin" % index, output_dir,
+                            filename="file-%d.bin" % index)
+        task.state = "done"
+        app._register_task(task, "http", 0)
+    app.update()
+    app._tick()
+    for timer in app.tk.call("after", "info"):
+        app.after_cancel(timer)
+    with patch.object(app.tree, "item", wraps=app.tree.item) as item:
+        start = time.perf_counter()
+        for _ in range(10):
+            app._tick()
+        elapsed = (time.perf_counter() - start) * 1000
+        assert item.call_count == 0, "Unchanged task rows were redrawn"
+        app.tasks[-1].filename = "renamed.bin"
+        app._tick()
+        assert item.call_count == 1, "A changed row was not updated exactly once"
+    for timer in app.tk.call("after", "info"):
+        app.after_cancel(timer)
+    app._clear_log()
+    for index in range(2000):
+        app._log("burst %d" % index)
+    with patch.object(app, "_append_log", wraps=app._append_log) as append:
+        start = time.perf_counter()
+        app._drain_logs()
+        batch_ms = (time.perf_counter() - start) * 1000
+        assert append.call_count == 1, "Log batch caused per-message widget writes"
+        assert app.log_queue.qsize() == 1800, "Log drain did not yield after 200 events"
+    while not app.log_queue.empty():
+        app._drain_logs()
+    expected = "".join("burst %d\n" % i for i in range(2000))
+    assert app.log_text.get("1.0", "end-1c") == expected, "Logs were lost or reordered"
+    with patch.object(app.settings_canvas, "itemconfigure",
+                      wraps=app.settings_canvas.itemconfigure) as resize:
+        for index in range(40):
+            app.geometry("%dx%d" % (1040 + index * 5, 740 + index * 2))
+            app.update()
+        assert resize.call_count == 0, "Height changes rebuilt the fixed-width settings"
+    print("PASS: 200 unchanged tasks, 10 refreshes: 0 row writes, %.1f ms" % elapsed)
+    print("PASS: 2000-log burst: first 200 in %.1f ms; all logs retained in order" % batch_ms)
+    print("PASS: 40 resize steps, no redundant settings width updates")
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--before", action="store_true")
+    args = parser.parse_args()
+    module = gui
+    if args.before:
+        spec = importlib.util.spec_from_file_location("old_gui", ROOT / ".hallmark/before/gui.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+    with tempfile.TemporaryDirectory(prefix="ui-check-", dir=ROOT / ".hallmark") as temp:
+        module.APP_DATA_DIR = temp
+        module.CONFIG_PATH = os.path.join(temp, "settings.json")
+        module.TASKS_PATH = os.path.join(temp, "tasks.json")
+        module.load_config = lambda: {"browser_bridge": False, "dir": r"D:\Downloads"}
+        app = module.DownloaderApp()
+        errors = []
+        app.report_callback_exception = lambda *error: errors.append(str(error[1]))
+        try:
+            app.update()
+            if args.before:
+                capture(app, ROOT / ".hallmark/before.png")
+                print("Captured original native UI")
+                return
+
+            assert app.empty_panel.winfo_ismapped(), "Empty state is missing"
+            assert app._app_icon.width() == 256, "Application icon was not loaded"
+            assert all(COLORS[key] == "#000000" for key in ("paper", "surface", "panel", "dark"))
+            assert app.settings_canvas.yview()[0] == 0, "Settings scrolled on startup"
+            assert app.pause_button.instate(["disabled"])
+            assert app.resume_button.instate(["disabled"])
+            capture(app, ROOT / ".hallmark/after-empty.png")
+
+            # Fixture data is for layout inspection only; no task starts.
+            app._try_start_queued = lambda: None
+            app._handle_expired_tasks = lambda: None
+            states = ("running", "paused", "queued", "done", "error", "expired")
+            names = ("Ubuntu_Desktop_amd64.iso", "课程录像_第十二讲.mp4",
+                     "设计素材与项目源文件.zip", "产品说明书.pdf",
+                     "需要重试的下载.zip", "等待更新地址的文件.bin")
+            for index, (state, name) in enumerate(zip(states, names)):
+                task = DownloadTask("https://example.invalid/" + name, temp,
+                                    filename=name, threads=8)
+                task.state = state
+                progress = (0.628, 0.32, 0, 1, 0.18, 0.41)[index]
+                task.total = 1024 ** 3
+                part_size = task.total // 8
+                task._segments = [(i, i * part_size, (i + 1) * part_size - 1) for i in range(8)]
+                fractions = (0.95, 0.8, 0.68, 0.5, 0.75, 0.45, 0.42, 0.474) if index == 0 else (progress,) * 8
+                task._segment_downloaded = {i: int(part_size * p) for i, p in enumerate(fractions)}
+                task.get_stats = lambda t=task, p=progress: {
+                    "state": t.state, "filename": t.filename, "url": t.url,
+                    "downloaded": int(1024 ** 3 * p), "total": 1024 ** 3,
+                    "progress": p, "speed": 12.4 * 1024 ** 2 if t.state == "running" else 0,
+                    "eta": 31 if t.state == "running" else None,
+                    "error": "测试错误" if t.state == "error" else None,
+                }
+                app._register_task(task, "http", 0)
+            app._tick()
+            app.update()
+            assert not app.empty_panel.winfo_ismapped()
+            assert len(app.tree.get_children()) == 6
+            assert app.percent_var.get() == "62.8%"
+            assert app.pause_button.instate(["!disabled"])
+            assert app.resume_button.instate(["disabled"])
+            assert app.replace_button.instate(["disabled"])
+            assert len(app.tasks[0].get_segments()) == 8
+            with patch.object(app.segment_canvas, "delete", wraps=app.segment_canvas.delete) as redraw:
+                app._update_progress(time.time())
+                assert redraw.call_count == 0, "Unchanged segments were redrawn"
+                first = app.tasks[0]
+                original = first._segment_downloaded[0]
+                first._segment_downloaded[0] = part_size
+                app._update_progress(time.time())
+                assert redraw.call_count == 1, "Segment change was hidden by unchanged overall progress"
+                assert "1 / 8" in app.segment_heading_var.get()
+                first._segment_downloaded[0] = original
+                app._update_progress(time.time())
+            capture(app, ROOT / ".hallmark/after-tasks.png")
+
+            first = app.tasks[0]
+            original_parts = first._segments, first._segment_downloaded
+            first._segments = [(i, i * 100, (i + 1) * 100 - 1) for i in range(64)]
+            first._segment_downloaded = {i: i for i in range(64)}
+            app._update_progress(time.time())
+            app.segment_canvas.yview_moveto(1)
+            assert app.segment_canvas.yview()[0] > 0, "64 segments cannot scroll"
+            first._segments, first._segment_downloaded = original_parts
+            app._update_progress(time.time())
+
+            for task in app.tasks:
+                app.tree.selection_set(app.task_rows[id(task)])
+                app._on_select(None)
+                assert app.pause_button.instate(
+                    ["!disabled"] if task.state in ("running", "queued") else ["disabled"])
+                assert app.resume_button.instate(
+                    ["!disabled"] if task.state in ("paused", "queued", "error", "expired") else ["disabled"])
+                assert STATE_LABELS[task.state] in app.info_var.get()
+            app.tasks[-1].filename = "一个很长的中文文件名_" * 24 + ".zip"
+            app._update_progress(time.time())
+
+            for geometry in ("1040x740", "1240x820", "1440x900"):
+                app.geometry(geometry)
+                for expanded in (True, False):
+                    app._toggle_advanced()
+                    app._toggle_log()
+                    app.update()
+                    assert bool(app.advanced_panel.winfo_ismapped()) == expanded
+                    assert bool(app.log_panel.winfo_ismapped()) == expanded
+                    assert app.tree.winfo_height() >= 100, "Queue collapsed"
+                    assert app.replace_button.winfo_rootx() + app.replace_button.winfo_width() <= app.winfo_rootx() + app.winfo_width()
+                    assert app.log_button.winfo_rooty() + app.log_button.winfo_height() < app.winfo_rooty() + app.winfo_height()
+                    assert app.settings_canvas.yview()[1] <= 1
+                    if geometry == "1040x740" and expanded:
+                        capture(app, ROOT / ".hallmark/after-compact.png")
+
+            app._append_log("界面检查：日志展开与清空。")
+            app._clear_log()
+            assert app.log_text.get("1.0", "end").strip() == ""
+            app.tree.selection_remove(app.tree.selection())
+            app._on_select(None)
+            assert app.selected is None
+            assert app.percent_var.get() == "—"
+            app.threads_var.set("")
+            app.max_tasks_var.set("")
+            app._on_max_tasks_change()
+            assert app.threads_var.get() == 8
+            assert app.max_tasks_var.get() == 3
+            check_refresh(app, temp)
+            assert not errors, errors
+            print("PASS: empty/populated states, six task states, selection, controls, disclosures,")
+            print("      log clearing, long filename, invalid spinboxes, 3 window sizes, no Tk callback errors")
+            print("PASS: app icon, 8/64 segment display, independent segment changes, no unchanged-segment redraw")
+        finally:
+            app.destroy()
+
+
+STATE_LABELS = {"running": "下载中", "paused": "已暂停", "queued": "排队中",
+                "done": "已完成", "error": "失败", "expired": "源已过期"}
+
+
+if __name__ == "__main__":
+    main()

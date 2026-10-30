@@ -1,0 +1,208 @@
+"""Local-only integration checks: headers, bridge batches, privacy and native framing."""
+import io
+import json
+import os
+from pathlib import Path
+import queue
+import struct
+import subprocess
+import tempfile
+import threading
+import time
+import unittest
+import urllib.request
+from unittest.mock import patch
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+from browser_bridge import BrowserBridge
+from downloader import DownloadTask
+from gui import DownloaderApp
+import native_host
+from transfer import normalize_item, redact_log
+
+
+class TransferTests(unittest.TestCase):
+    def test_headers_are_validated_without_destroying_credentials(self):
+        item = normalize_item({"url": "https://example.com/a", "headers": {
+            "cookie": "session=fake", "user-agent": "PanUA", "referer": "",
+            "Origin": "https://example.com", "Range": "bytes=0-1", "Host": "evil",
+            "Accept-Encoding": "gzip"}, "kind": "http"})
+        self.assertEqual(item["extra_headers"], {"Cookie": "session=fake", "User-Agent": "PanUA",
+                         "Referer": "", "Origin": "https://example.com", "Accept-Encoding": "identity"})
+        for invalid in [None, {"url": "file:///a"}, {"url": "http://"},
+                        {"url": "http://user:pass@example.com/"},
+                        {"url": "https://example.com/a", "headers": {"Cookie": "a\r\nx:y"}},
+                        {"url": "https://example.com/a", "headers": []},
+                        {"url": "https://example.com/a", "headers": {"bad:name": "x"}}]:
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                normalize_item(invalid)
+
+    def test_bridge_queue_and_batch_limit(self):
+        app = object.__new__(DownloaderApp)
+        app._bridge_queue = queue.Queue()
+        payload = {"skip_check": True, "items": [
+            {"url": "https://example.com/a?token=fake", "filename": "文件.m3u8",
+             "kind": "http", "headers": {"Cookie": "session=fake", "User-Agent": "PanUA"}},
+            {"url": "javascript:bad"}, None]}
+        result = app._bridge_on_add(payload)
+        self.assertEqual(result["added"], 1)
+        self.assertEqual(len(result["results"]), 3)
+        queued = app._bridge_queue.get_nowait()
+        self.assertEqual(queued["kind"], "http")
+        self.assertEqual(queued["extra_headers"]["Cookie"], "session=fake")
+        result = app._bridge_on_add({"items": [payload["items"][0]] * 51})
+        self.assertFalse(result["ok"])
+        self.assertTrue(app._bridge_queue.empty())
+
+    def test_http_probe_and_parts_keep_headers_and_range(self):
+        content = b"local-test-content" * 20000
+        requests = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                captured = dict(self.headers)
+                requests.append(captured)
+                if (self.headers.get("User-Agent") != "PanUA" or
+                        self.headers.get("Cookie") != "session=fake" or
+                        self.headers.get("Referer") != "https://pan.example/" or
+                        self.headers.get("Accept-Encoding") != "identity"):
+                    self.send_error(403)
+                    return
+                start, end = map(int, self.headers["Range"][6:].split("-"))
+                data = content[start:end + 1]
+                self.send_response(206)
+                self.send_header("Content-Range", "bytes %d-%d/%d" % (start, end, len(content)))
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("Accept-Ranges", "bytes")
+                self.end_headers()
+                self.wfile.write(data)
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        logs = []
+        try:
+            with tempfile.TemporaryDirectory() as directory:
+                item = normalize_item({"url": "http://127.0.0.1:%d/file?token=fake-secret" % server.server_port,
+                    "headers": {"Cookie": "session=fake", "User-Agent": "PanUA",
+                                "Referer": "https://pan.example/", "Range": "bad"}})
+                task = DownloadTask(item["url"], directory, filename="文件.bin", threads=3,
+                                    proxy="direct", extra_headers=item["extra_headers"], on_log=logs.append)
+                task.start()
+                deadline = time.monotonic() + 15
+                while task.state not in ("done", "error", "expired") and time.monotonic() < deadline:
+                    time.sleep(0.03)
+                self.assertEqual(task.state, "done", task.error)
+                self.assertEqual(Path(task.final_path).read_bytes(), content)
+                self.assertGreater(len(requests), 2)
+                self.assertEqual(requests[0]["Range"], "bytes=0-0")
+                self.assertNotIn("fake-secret", "\n".join(logs))
+                self.assertNotIn("session=fake", "\n".join(logs))
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_redacts_urls_headers_and_exception_text(self):
+        result = redact_log("https://user:password@example.com/a?token=sekret#fragment Cookie: session=fake",
+                            {"Cookie": "session=fake"})
+        for secret in ("password", "sekret", "fragment", "session=fake"):
+            self.assertNotIn(secret, result)
+        self.assertIn("example.com/a", result)
+
+    def test_native_message_framing_and_action_validation(self):
+        def call(message):
+            encoded = json.dumps(message).encode("utf-8")
+            output = io.BytesIO()
+            native_host.serve(io.BytesIO(struct.pack("=I", len(encoded)) + encoded), output)
+            data = output.getvalue()
+            self.assertEqual(struct.unpack("=I", data[:4])[0], len(data[4:]))
+            return json.loads(data[4:])
+
+        with patch.object(native_host, "launch_downloader", return_value={"ok": True, "port": 16788}) as launch:
+            self.assertTrue(call({"action": "launch"})["ok"])
+            self.assertFalse(call({"action": "exec", "command": "bad"})["ok"])
+            self.assertFalse(call({"action": "launch", "path": "bad"})["ok"])
+            self.assertEqual(launch.call_count, 1)
+        for data in (b"", struct.pack("=I", 999999), struct.pack("=I", 5) + b"{}"):
+            output = io.BytesIO()
+            native_host.serve(io.BytesIO(data), output)
+            self.assertFalse(json.loads(output.getvalue()[4:])["ok"])
+
+    def test_native_reuses_existing_bridge(self):
+        with patch.object(native_host, "find_bridge", return_value=16789), patch.object(native_host.subprocess, "Popen") as start:
+            self.assertEqual(native_host.launch_downloader(), {"ok": True, "port": 16789})
+            start.assert_not_called()
+
+    @unittest.skipUnless(os.environ.get("TDM_TEST_NATIVE_LAUNCH") == "1", "opt-in real GUI startup")
+    def test_native_launches_gui_and_submits_download(self):
+        if native_host.find_bridge():
+            self.skipTest("existing user downloader is running")
+        children = []
+        original_start = subprocess.Popen
+        data = b"native-launch-download-check" * 1000
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                if self.headers.get("Cookie") != "test=fake":
+                    self.send_error(403)
+                    return
+                start, end = map(int, self.headers["Range"][6:].split("-"))
+                block = data[start:end + 1]
+                self.send_response(206)
+                self.send_header("Content-Range", "bytes %d-%d/%d" % (start, end, len(data)))
+                self.send_header("Content-Length", str(len(block)))
+                self.send_header("Accept-Ranges", "bytes")
+                self.end_headers()
+                self.wfile.write(block)
+
+        def capture_start(*args, **kwargs):
+            child = original_start(*args, **kwargs)
+            children.append(child)
+            return child
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            with tempfile.TemporaryDirectory() as directory:
+                settings = Path(directory) / "tdm_downloader"
+                settings.mkdir()
+                (settings / "settings.json").write_text(json.dumps({
+                    "dir": directory, "proxy": "direct", "threads": 3}), encoding="utf-8")
+                with patch.dict(os.environ, {"APPDATA": directory}), \
+                        patch.object(native_host.subprocess, "Popen", side_effect=capture_start):
+                    result = native_host.launch_downloader()
+                self.assertTrue(result["ok"], result)
+                self.assertEqual(len(children), 1)
+                self.assertEqual(native_host.launch_downloader()["port"], result["port"])
+                payload = {"skip_check": True, "items": [{
+                    "url": "http://127.0.0.1:%d/file?token=fake" % server.server_port,
+                    "filename": "native.bin", "kind": "http", "headers": {"Cookie": "test=fake"}}]}
+                request = urllib.request.Request("http://127.0.0.1:%d/add" % result["port"],
+                    data=json.dumps(payload).encode(), headers={"Content-Type": "application/json"})
+                opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+                with opener.open(request, timeout=5) as response:
+                    self.assertEqual(json.load(response)["added"], 1)
+                output = Path(directory) / "native.bin"
+                deadline = time.monotonic() + 10
+                while not output.exists() and time.monotonic() < deadline:
+                    time.sleep(0.1)
+                self.assertEqual(output.read_bytes(), data)
+                for child in children:
+                    child.terminate()
+                    child.wait(timeout=5)
+                children.clear()
+        finally:
+            for child in children:
+                child.terminate()
+                child.wait(timeout=5)
+            server.shutdown()
+            server.server_close()
+
+
+if __name__ == "__main__":
+    unittest.main()

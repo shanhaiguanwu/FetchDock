@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>多线程下载器助手 · 扩展手动测试页</title>
+<style>
+  body {
+    font-family: "Microsoft YaHei", system-ui, sans-serif;
+    max-width: 760px; margin: 30px auto; padding: 0 18px;
+    color: #26303f; line-height: 1.7; font-size: 14px;
+  }
+  h1 { font-size: 20px; }
+  h2 { font-size: 15px; margin-top: 26px; border-bottom: 1px solid #e3e8f2; padding-bottom: 6px; }
+  .tip { background: #f0f6ff; border: 1px solid #cfe0ff; border-radius: 10px; padding: 10px 14px; font-size: 13px; }
+  ul { padding-left: 22px; }
+  img { border: 1px solid #e3e8f2; border-radius: 8px; }
+  video { border-radius: 8px; background: #000; }
+</style>
+</head>
+<body>
+<h1>多线程下载器助手 · 手动测试页</h1>
+
+<div class="tip">
+  <b>怎么测：</b><br>
+  1. 确保「多线程下载器」程序正在运行（设置区里「浏览器增强」显示“已开启”）；<br>
+  2. 在本页面尝试以下操作，看下载器窗口里是否成功添加任务（右上角会弹通知）：<br>
+  3. 若本页是双击打开的本地文件（file://），需要先在扩展管理页把本扩展的
+  「允许访问文件网址」打开；更推荐在真实网站上直接体验。
+</div>
+
+<h2>1. 文件链接（试试：右键链接 → 多线程下载器 → 下载此链接）</h2>
+<ul>
+  <li><a href="https://www.w3.org/WAI/ER/tests/xhtml/testfiles/resources/pdf/dummy.pdf">dummy.pdf（W3C 小文件，约 13 KB）</a></li>
+  <li><a href="https://www.python.org/static/img/python-logo.png">python-logo.png（Python 官网 logo）</a></li>
+  <li><a href="https://media.w3.org/2010/05/sintel/trailer.mp4">sintel-trailer.mp4（W3C 测试视频）</a></li>
+</ul>
+
+<h2>2. 图片（试试：右键图片 → 多线程下载器 → 下载此图片）</h2>
+<img src="https://www.python.org/static/img/python-logo.png" alt="python-logo" width="240">
+
+<h2>3. 视频标签（试试：右键视频 → 下载此媒体）</h2>
+<video controls width="360" src="https://media.w3.org/2010/05/sintel/trailer.mp4"></video>
+
+<h2>4. 整页抓取（试试：页面空白处右键 → 多线程下载器 → 抓取本页可下载资源…）</h2>
+<p>应该能在面板里看到上面这些 pdf / png / mp4 资源，勾选后点「发送到下载器」。</p>
+
+<h2>5. 网页链接的“安全检查”</h2>
+<p>右键下面这个<b>普通网页</b>链接并选「下载此链接」，正确行为是：弹出通知
+「这像是一个网页（不是文件），已跳过」——
+<a href="https://www.w3.org/">https://www.w3.org/（普通网页，会被识别并跳过）</a></p>
+
+</body>
+</html>

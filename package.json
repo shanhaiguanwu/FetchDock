@@ -1,0 +1,9 @@
+{
+  "name": "fetchdock",
+  "version": "2.0.0",
+  "private": true,
+  "description": "Desktop downloader with an integrated cloud-drive browser extension",
+  "license": "AGPL-3.0-or-later",
+  "scripts": { "test": "node --test browser_ext/tests/*.test.js" },
+  "devDependencies": { "jsdom": "26.1.0" }
+}

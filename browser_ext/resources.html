@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>多线程下载器 · 抓取资源</title>
+<link rel="stylesheet" href="resources.css">
+</head>
+<body>
+<header>
+  <div class="head-row">
+    <img src="icons/icon48.png" alt="" class="logo">
+    <div class="head-text">
+      <h1>本页可下载资源</h1>
+      <div class="page-title" id="page-title"></div>
+    </div>
+    <span class="bridge-pill" id="bridge-status">下载器检测中…</span>
+  </div>
+  <div class="toolbar">
+    <input id="filter" type="search" placeholder="搜索文件名 / 地址…" autocomplete="off">
+    <button id="sel-all" class="btn">全选</button>
+    <button id="sel-none" class="btn">全不选</button>
+    <button id="reload" class="btn">重新扫描</button>
+    <button id="send" class="btn primary">发送到下载器</button>
+  </div>
+  <div class="hint" id="blob-hint" hidden>
+    检测到流式播放（MSE）的视频：真实地址不在页面里。请先点播放、稍等几秒，再点「重新扫描」，
+    即可从网络嗅探结果里找到 m3u8 / mpd 地址。
+  </div>
+  <div class="hint gray" id="count-hint"></div>
+</header>
+
+<main id="list">
+  <div class="empty" id="empty">正在扫描…</div>
+</main>
+
+<footer>
+  <span id="footer-msg"></span>
+</footer>
+
+<script src="shared.js"></script>
+<script src="resources.js"></script>
+</body>
+</html>

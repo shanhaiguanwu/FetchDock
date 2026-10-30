@@ -1,0 +1,968 @@
+# -*- coding: utf-8 -*-
+"""
+HTTP/HTTPS 多线程分段下载核心模块（仿 TDM Fast）
+=================================================
+仅依赖 Python 标准库（urllib / threading / os / shutil / json）。
+
+特性：
+  - Range 分段 + 多线程并行（1-64 线程可调）
+  - 断点续传：中断/暂停后保留 .part 分片与 .tdm.json 元数据，
+    再次对同一 URL 下载时自动续传
+  - 服务器不支持 Range 时自动降级为单线程整包下载
+  - 实时进度统计（已下载 / 总大小 / 速度 / 剩余时间）
+  - 暂停 / 继续 / 取消
+  - 下载源过期自动续链：配置「续链命令」后自动获取新地址继续下载；
+    未配置时进入「已过期」状态，可由界面提示换址，均从断点续传
+  - 文件名自动从 Content-Disposition 或 URL 推断
+  - 网络异常重试（指数退避）、磁盘空间预检、合并后大小校验
+"""
+
+import os
+import re
+import io
+import json
+import time
+import shutil
+import subprocess
+import threading
+import urllib.parse
+import urllib.request
+import urllib.error
+from transfer import redact_log
+
+# ---------------------------------------------------------------------------
+# 常量
+# ---------------------------------------------------------------------------
+
+DEFAULT_UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+)
+CHUNK_SIZE = 64 * 1024          # 读网络流块大小
+MAX_RETRY = 5                   # 单个分片最大重试次数
+SOCKET_TIMEOUT = 30             # 网络超时（秒）
+MAX_THREADS = 64                # 线程数上限
+MIN_THREADS = 1                 # 线程数下限
+META_SUFFIX = ".tdm.json"       # 断点续传元数据后缀
+PART_SUFFIX = ".part"           # 分片文件后缀（最终名 + .part.N）
+
+# 视为「下载源可能已过期/失效」的 HTTP 状态码（401/403/404/410）
+EXPIRY_HTTP_CODES = (401, 403, 404, 410)
+EXPIRY_MAX_ATTEMPTS = 3         # 过期类错误的快速重试上限（之后走续链/换址流程）
+MAX_REFRESH_ROUNDS = 30         # 自动续链的最大轮数（防御性上限）
+MAX_REFRESH_STRIKES = 3         # 连续多轮续链均无数据进展时的放弃阈值
+
+ILLEGAL_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+
+
+class UrlExpiredError(Exception):
+    """下载源（链接）已过期或失效。"""
+
+
+def is_expiry_http_error(exc):
+    """HTTP 错误是否属于「链接可能已过期/失效」类。"""
+    return (isinstance(exc, urllib.error.HTTPError)
+            and exc.code in EXPIRY_HTTP_CODES)
+
+
+def is_expiry_error(exc):
+    """任意异常是否属于「链接可能已过期/失效」类。"""
+    return isinstance(exc, UrlExpiredError) or is_expiry_http_error(exc)
+
+
+def describe_expiry(exc):
+    """把过期类异常转成简短可读的原因文本。"""
+    if isinstance(exc, urllib.error.HTTPError):
+        reason = (getattr(exc, "reason", "") or "").strip()
+        return ("HTTP %d %s" % (exc.code, reason)).strip()
+    return str(exc) or exc.__class__.__name__
+
+
+def run_refresh_hook(hook, old_url, log=None):
+    """调用续链回调，返回新的下载地址；失败返回 None。"""
+    if hook is None:
+        return None
+    try:
+        new_url = hook(old_url)
+    except Exception as e:
+        if log:
+            log("续链命令执行失败: %s" % e)
+        return None
+    new_url = (new_url or "").strip()
+    if new_url.startswith(("http://", "https://")):
+        return new_url
+    if log:
+        log("续链命令未返回有效地址（需输出以 http:// 或 https:// 开头的地址）")
+    return None
+
+
+def make_command_refresh(command, timeout=180):
+    """把命令行封装成续链回调：取其 stdout 最后一行为新的下载地址。
+
+    命令经系统 shell 执行（Windows 为 cmd.exe）；旧地址通过环境变量
+    TDM_EXPIRED_URL 传入，便于脚本直接复用。
+    """
+    def _hook(old_url):
+        env = dict(os.environ)
+        env["TDM_EXPIRED_URL"] = old_url or ""
+        # Windows 下避免弹出黑色控制台小窗（GUI 场景静默执行）
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        proc = subprocess.run(command, shell=True, capture_output=True,
+                              timeout=timeout, env=env, creationflags=flags)
+        out = (proc.stdout or b"").decode("utf-8", "replace")
+        lines = [ln.strip() for ln in out.splitlines() if ln.strip()]
+        if lines and lines[-1].startswith(("http://", "https://")):
+            return lines[-1]
+        if proc.returncode != 0:
+            err = (proc.stderr or b"").decode("utf-8", "replace").strip()
+            raise RuntimeError("续链命令退出码 %s：%s"
+                               % (proc.returncode, err[-200:] or "无错误输出"))
+        return None
+    return _hook
+
+
+def http_open(req, timeout=SOCKET_TIMEOUT, proxy=None, context=None):
+    """统一的 HTTP 请求入口：支持可选代理（形如 http://127.0.0.1:7897）。
+
+    proxy 为空且无自定义 SSL 上下文时，与 urllib.request.urlopen 行为完全一致
+    （注意：会跟随系统环境变量 HTTP(S)_PROXY）。
+    proxy="direct" 表示强制直连：不使用任何代理（忽略环境变量）。
+    """
+    if proxy == "direct":
+        handlers = [urllib.request.ProxyHandler({})]
+        if context is not None:
+            handlers.append(urllib.request.HTTPSHandler(context=context))
+        return urllib.request.build_opener(*handlers).open(req, timeout=timeout)
+    if not proxy and context is None:
+        return urllib.request.urlopen(req, timeout=timeout)
+    handlers = []
+    if proxy:
+        handlers.append(urllib.request.ProxyHandler({"http": proxy, "https": proxy}))
+    if context is not None:
+        handlers.append(urllib.request.HTTPSHandler(context=context))
+    opener = urllib.request.build_opener(*handlers)
+    return opener.open(req, timeout=timeout)
+
+
+class CancelledError(Exception):
+    """用户取消下载。"""
+
+
+class RangeNotSupportedError(Exception):
+    """服务器忽略 Range 请求（返回 200 整包）。"""
+
+
+class PartialDownloadError(Exception):
+    """分片未完整下载（短读）。"""
+
+
+def sanitize_filename(name):
+    """清洗文件名中的非法字符，Windows/Unix 通用。"""
+    return ILLEGAL_CHARS.sub("_", (name or "")).strip()
+
+
+def parse_content_disposition(cd):
+    """从 Content-Disposition 响应头解析文件名，优先 RFC 5987 filename*。"""
+    if not cd:
+        return None
+    m = re.search(r"filename\*\s*=\s*(?:UTF-8|utf-8)\'\'([^;]+)", cd)
+    if m:
+        try:
+            return urllib.parse.unquote(m.group(1).strip().strip('"'))
+        except Exception:
+            return m.group(1).strip().strip('"')
+    m = re.search(r'filename\s*=\s*"?([^";]+)"?', cd)
+    if m:
+        return m.group(1).strip()
+    return None
+
+
+def infer_filename(url, cd=None, fallback="download"):
+    """推断保存文件名：Content-Disposition > URL 路径最后一段 > 兜底名。"""
+    name = parse_content_disposition(cd)
+    if name:
+        return sanitize_filename(name) or fallback
+    path = urllib.parse.urlparse(url).path
+    base = os.path.basename(path)
+    if base:
+        try:
+            base = urllib.parse.unquote(base)
+        except Exception:
+            pass
+        base = sanitize_filename(base)
+        if base and base != "/":
+            return base
+    return fallback
+
+
+def unique_filename(directory, name):
+    """若目标文件已存在则自动重命名：name (1).ext、name (2).ext ..."""
+    base, ext = os.path.splitext(name)
+    candidate = os.path.join(directory, name)
+    if not os.path.exists(candidate):
+        return name
+    i = 1
+    while os.path.exists(os.path.join(directory, "%s (%d)%s" % (base, i, ext))):
+        i += 1
+    return "%s (%d)%s" % (base, i, ext)
+
+
+# ---------------------------------------------------------------------------
+# 下载任务（核心类）
+# ---------------------------------------------------------------------------
+
+class DownloadTask:
+    """
+    单个 URL 的多线程分段下载任务。
+
+    状态机：idle -> probing -> running <-> paused -> merging -> done
+            |-> error（保留分片可续传）   |-> expired（下载源过期，换新地址可续传）
+            |-> cancelled（清理分片）
+    """
+
+    def __init__(self, url, output_dir, threads=8, max_rate=0,
+                 filename=None, on_log=None, on_state=None, context=None,
+                 proxy=None, refresh=None, extra_headers=None):
+        """
+        :param url:       下载地址（http/https）
+        :param output_dir: 保存目录
+        :param threads:    分片线程数（1-64）
+        :param max_rate:   限速，单位 KB/s，0 表示不限
+        :param filename:   指定文件名；为空则自动推断
+        :param on_log:     log 回调（线程安全，建议投递到队列）
+        :param on_state:   状态变更回调
+        :param context:    可选 SSL 上下文
+        :param proxy:      可选 HTTP 代理，如 http://127.0.0.1:7897
+        :param refresh:    可选续链回调：refresh(旧地址) 返回新地址或 None，
+                           下载源过期时用于自动获取新地址
+        :param extra_headers: 可选附加请求头 dict（如 Referer/Cookie，
+                           浏览器扩展投递任务时使用）
+        """
+        self.url = url
+        self.output_dir = output_dir
+        self.threads = max(MIN_THREADS, min(int(threads), MAX_THREADS))
+        self.max_rate = float(max_rate or 0) * 1024.0   # KB/s -> B/s
+        self.context = context
+        self.proxy = (proxy or "").strip() or None
+        self._refresh_hook = refresh    # 续链回调（可为 None）
+        self.extra_headers = dict(extra_headers or {})  # 附加请求头
+        self.filename = filename or ""
+        self._on_log = on_log
+        self._on_state = on_state
+
+        self.state = "idle"             # idle/probing/running/paused/merging/done/error/expired/cancelled
+        self.total = None               # 文件总字节数（探测后可知）
+        self.error = None               # 错误信息
+        self.final_path = None          # 合并后的最终文件路径
+
+        self._lock = threading.Lock()   # 进度统计锁
+        self._downloaded = 0            # 本次运行写入的字节数
+        self._resume_bytes = 0          # 恢复时已有分片的字节数
+        self._speed = 0.0               # 瞬时速度（B/s）
+        self._last_time = time.time()
+        self._last_bytes = 0
+
+        self._pause_evt = threading.Event()   # set=允许继续；clear=暂停
+        self._pause_evt.set()
+        self._cancel_evt = threading.Event()  # set=取消
+        self._worker = None             # 任务主线程
+
+        # 限速滑动窗口
+        self._rate_start = time.time()
+        self._rate_bytes = 0
+
+        # 分片规划（由 _run 填充）
+        self._segments = []             # [(idx, start, end)]  end 可为 None 表示到末尾
+        self._segment_downloaded = {}   # 内存中的分段字节数；界面读取时不访问磁盘
+        self._use_range = True
+        self._degraded = False          # 是否已降级为单线程整包
+        self._etag = None               # 探测得到的 ETag（用于校验续链后的新地址）
+        self._content_type = None       # 探测得到的 Content-Type（用于识别错误网页）
+        self._refresh_rounds = 0        # 本次任务已自动续链的轮数
+        self._refresh_strikes = 0       # 连续无下载进展的续链次数
+        self._refresh_last_bytes = None # 上次续链时的已下载字节数
+
+    # -------------------- 对外控制接口 --------------------
+
+    def start(self):
+        """启动下载（异步，立即返回）。"""
+        if self.state not in ("idle", "error", "expired"):
+            return
+        os.makedirs(self.output_dir, exist_ok=True)
+        self._worker = threading.Thread(target=self._run, daemon=True,
+                                        name="task-%s" % id(self))
+        self._worker.start()
+
+    def pause(self):
+        """暂停下载（保留分片与元数据，可继续）。"""
+        if self.state in ("running", "probing"):
+            self._set_state("paused")
+            self._pause_evt.clear()
+
+    def resume(self):
+        """从暂停/错误/已过期状态继续（保留已有分片续传）。"""
+        if self.state not in ("paused", "error", "expired"):
+            return
+        self._pause_evt.set()
+        if self.state == "paused":
+            # 从上次程序启动恢复的任务没有工作线程，需要重新启动；
+            # _run 会读取已有 .part 文件并自动跳过已下载的数据。
+            if self._worker is None or not self._worker.is_alive():
+                self._cancel_evt.clear()
+                self.error = None
+                self._set_state("idle")
+                self.start()
+            else:
+                self._set_state("running")
+                # 暂停时主线程阻塞在分片循环内，唤醒即可继续
+        else:
+            # error / expired：重新启动一条新线程（保留分片续传）
+            self._cancel_evt.clear()
+            self.error = None
+            if self._worker is not None and self._worker.is_alive():
+                self._worker.join(timeout=5)
+            self._set_state("idle")
+            self.start()
+
+    def cancel(self, keep_parts=False):
+        """取消下载。默认清理分片与元数据；keep_parts=True 时保留以便日后续传。"""
+        self._cancel_evt.set()
+        self._pause_evt.set()           # 唤醒所有等待中的分片线程
+        self._set_state("cancelled")
+        if not keep_parts and self.final_path:
+            self._cleanup()
+
+    # -------------------- 内部实现 --------------------
+
+    def _log(self, msg):
+        if self._on_log:
+            try:
+                self._on_log("[%s] %s" % (time.strftime("%H:%M:%S"), redact_log(msg, self.extra_headers)))
+            except Exception:
+                pass
+
+    def _set_state(self, state):
+        self.state = state
+        if self._on_state:
+            try:
+                self._on_state(state)
+            except Exception:
+                pass
+
+    def _part_path(self, idx):
+        """第 idx 个分片的临时文件路径。"""
+        return "%s%s.%d" % (self.final_path, PART_SUFFIX, idx)
+
+    def _has_parts(self):
+        """目标文件的分片是否已存在（用于判断是否处于续传场景）。"""
+        try:
+            if not self.final_path:
+                return False
+            prefix = os.path.basename(self.final_path) + PART_SUFFIX
+            for f in os.listdir(self.output_dir):
+                if f.startswith(prefix):
+                    return True
+        except OSError:
+            pass
+        return False
+
+    def _meta_path(self):
+        return self.final_path + META_SUFFIX
+
+    def _save_meta(self):
+        """写入断点续传元数据。"""
+        if not self.final_path:
+            # 目标文件名尚未确定（探测/续链阶段）：暂不落盘，稍后 _plan 会写入
+            return
+        meta = {
+            "url": self.url,
+            "filename": self.filename,
+            "total": self.total,
+            "threads": self.threads,
+            "use_range": self._use_range,
+            "degraded": self._degraded,
+            "etag": getattr(self, "_etag", None),
+            "created": time.time(),
+        }
+        tmp = self._meta_path() + ".tmp"
+        try:
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(meta, f)
+            os.replace(tmp, self._meta_path())
+        except Exception as e:
+            self._log("写元数据失败: %s" % e)
+
+    def _load_meta(self):
+        """读取元数据；与当前 URL/文件名/大小不一致时返回 None（重建）。"""
+        try:
+            with open(self._meta_path(), "r", encoding="utf-8") as f:
+                m = json.load(f)
+        except Exception:
+            return None
+        if (m.get("url") != self.url or m.get("filename") != self.filename
+                or m.get("total") != self.total):
+            return None
+        return m
+
+    def _cleanup(self):
+        """删除全部分片与元数据。"""
+        try:
+            if not self.final_path:
+                return
+            for f in os.listdir(self.output_dir):
+                if f.startswith(os.path.basename(self.final_path) + PART_SUFFIX):
+                    try:
+                        os.remove(os.path.join(self.output_dir, f))
+                    except OSError:
+                        pass
+            if os.path.exists(self._meta_path()):
+                os.remove(self._meta_path())
+        except Exception:
+            pass
+
+    # -------------------- 探测 --------------------
+
+    def _merge_extra_headers(self, headers):
+        """把附加请求头（Referer/Cookie 等）合并进 headers（不覆盖 Range）。"""
+        for k, v in self.extra_headers.items():
+            if str(k).lower() == "range":
+                continue
+            headers[str(k)] = str(v)
+
+    def _probe_url(self, url):
+        """
+        探测任意 URL 的资源信息。
+        :return: (total, accept_ranges, etag, content_disposition, content_type)
+        total 为 None 表示未知大小；accept_ranges=False 表示不支持分段。
+        """
+        headers = {
+            "User-Agent": DEFAULT_UA,
+            "Accept": "*/*",
+            "Range": "bytes=0-0",       # 轻量探测：请求 1 字节验证 Range 支持
+        }
+        self._merge_extra_headers(headers)
+        req = urllib.request.Request(url, headers=headers)
+        resp = http_open(req, proxy=self.proxy, context=self.context)
+        total = None
+        accept_ranges = False
+        etag = None
+        cd = None
+        ctype = ""
+        try:
+            status = getattr(resp, "status", 200)
+            cd = resp.headers.get("Content-Disposition")
+            ctype = resp.headers.get("Content-Type", "")
+            etag = resp.headers.get("ETag")
+            cr = resp.headers.get("Content-Range")
+            if cr:
+                # 形如: bytes 0-0/123456
+                m = re.match(r"bytes\s+\d+-\d+/(\d+|\*)", cr)
+                if m:
+                    if m.group(1) != "*":
+                        total = int(m.group(1))
+                    accept_ranges = True
+            elif status == 206:
+                accept_ranges = True
+                cl = resp.headers.get("Content-Length")
+                if cl:
+                    total = int(cl)
+            else:
+                cl = resp.headers.get("Content-Length")
+                if cl:
+                    total = int(cl)
+                accept_ranges = resp.headers.get("Accept-Ranges", "").lower() == "bytes"
+        finally:
+            resp.close()
+        return total, accept_ranges, etag, cd, ctype
+
+    def _probe(self):
+        """探测当前下载 URL，并记录 ETag / Content-Type 供后续校验。"""
+        total, accept_ranges, etag, cd, ctype = self._probe_url(self.url)
+        self._etag = etag
+        self._content_type = ctype
+        filename = infer_filename(self.url, cd)
+        return total, accept_ranges, filename, ctype
+
+    # -------------------- 主流程 --------------------
+
+    def _run(self):
+        """任务主线程：探测 -> 恢复/规划 -> 分段下载 -> 合并 -> 完成。"""
+        self._log("开始探测: %s" % self.url)
+        self._set_state("probing")
+        self._refresh_rounds = 0
+        self._refresh_strikes = 0
+        self._refresh_last_bytes = None
+        try:
+            # 探测；若链接已过期且配置了续链方式，自动换新地址后重探
+            while True:
+                try:
+                    total, accept_ranges, filename, _ctype = self._probe()
+                    break
+                except urllib.error.HTTPError as e:
+                    if is_expiry_http_error(e):
+                        self.error = describe_expiry(e)
+                        self._log("探测失败：%s，尝试自动续链..." % self.error)
+                        if self._handle_expiry():
+                            continue
+                        return
+                    raise
+            prev_total = self.total          # 恢复任务时携带的旧记录大小
+            self.total = total
+            if not self.filename:
+                self.filename = filename
+            # 全新任务且最终文件已存在时自动重命名，避免覆盖
+            meta = self._load_meta()
+            if not meta:
+                self.filename = unique_filename(self.output_dir, self.filename)
+            elif meta.get("etag"):
+                self._etag = meta.get("etag")
+            self.final_path = os.path.join(self.output_dir, self.filename)
+
+            # 续传校验：换过地址后，新地址的文件大小必须与本地记录一致，
+            # 否则可能不是同一个文件；直接拒绝，避免拼出损坏的文件。
+            if self._has_parts():
+                recorded = (meta or {}).get("total") or prev_total
+                if recorded and self.total and recorded != self.total:
+                    raise IOError(
+                        "续传校验失败：新地址的文件大小（%s 字节）与本地分片记录"
+                        "（%s 字节）不一致，可能不是同一个文件。已保留分片，"
+                        "请确认下载地址，或取消任务后重新下载。"
+                        % (self.total, recorded))
+
+            if accept_ranges and total and total > 0:
+                self._use_range = True
+            else:
+                # 服务器不支持 Range / 大小未知 -> 降级单线程整包
+                self._log("服务器不支持 Range 或大小未知，降级为单线程整包下载")
+                self._use_range = False
+                self.threads = 1
+
+            self._plan()
+            self._set_state("running")
+
+            while True:
+                result = self._run_segments()
+                if result == "ok":
+                    break
+                if result == "degrade":
+                    # 分片请求遇到服务器忽略 Range（返回 200）-> 清理后整包重下
+                    self._log("检测到服务器忽略 Range，自动降级为单线程整包下载")
+                    self._cleanup()
+                    self._use_range = False
+                    self.threads = 1
+                    self._resume_bytes = 0
+                    self._downloaded = 0
+                    self._plan()
+                    self._degraded = True
+                    continue
+                if result == "expired":
+                    # 下载源疑似过期：尝试自动续链，成功则用新地址继续
+                    self._log("检测到下载源可能已过期（%s），尝试自动续链..."
+                              % (self.error or "原因未知"))
+                    if self._handle_expiry():
+                        continue
+                    return
+                # result == "error"：分片失败，保留现场供续传
+                return
+
+            self._merge()
+            self._set_state("done")
+            self._log("下载完成: %s" % self.final_path)
+        except CancelledError:
+            self._log("已取消下载")
+        except urllib.error.HTTPError as e:
+            if is_expiry_http_error(e):
+                self._set_expired("下载源已过期或失效（%s）。请更新下载地址后"
+                                  "从断点继续（已下载分片均保留）。" % describe_expiry(e))
+            else:
+                self.error = str(e)
+                self._set_state("error")
+                self._log("下载失败: %s" % self.error)
+        except Exception as e:
+            self.error = str(e)
+            self._set_state("error")
+            self._log("下载失败: %s" % e)
+
+    def _plan(self):
+        """规划分片区间（或整包单区间）。"""
+        self._segments = []
+        if not self._use_range or not self.total:
+            self._segments = [(0, None, None)]
+            self._save_meta()
+            return
+        n = self.threads
+        chunk = (self.total + n - 1) // n
+        for i in range(n):
+            start = i * chunk
+            if start >= self.total:
+                break
+            end = min(start + chunk - 1, self.total - 1)
+            self._segments.append((i, start, end))
+        self._save_meta()
+
+    def _run_segments(self):
+        """启动全部分片线程并等待结束。返回 'ok' / 'degrade' / 'error'。"""
+        # 计算恢复字节数（已有分片大小之和）
+        self._resume_bytes = 0
+        segment_bytes = {}
+        for idx, _s, _e in self._segments:
+            p = self._part_path(idx)
+            segment_bytes[idx] = os.path.getsize(p) if os.path.exists(p) else 0
+            self._resume_bytes += segment_bytes[idx]
+        with self._lock:
+            self._segment_downloaded = segment_bytes
+            self._downloaded = 0
+        self._last_time = time.time()
+        self._last_bytes = 0
+
+        threads = []
+        results = [None] * len(self._segments)
+        for i, (idx, start, end) in enumerate(self._segments):
+            t = threading.Thread(
+                target=self._segment_worker, args=(i, idx, start, end, results),
+                daemon=True, name="seg-%d" % idx)
+            threads.append(t)
+            t.start()
+        for t in threads:
+            t.join()
+
+        if self._cancel_evt.is_set():
+            raise CancelledError()
+        # 汇总结果：过期类错误优先处理（可走自动续链），其次是普通错误
+        err = None
+        expired = None
+        for r in results:
+            if r == "degrade":
+                return "degrade"
+            if r is None:
+                continue
+            if is_expiry_error(r):
+                if expired is None:
+                    expired = r
+            elif err is None:
+                err = r
+        if expired is not None:
+            self.error = describe_expiry(expired)
+            return "expired"
+        if err is not None:
+            self.error = str(err)
+            self._set_state("error")
+            self._log("分片下载失败: %s（已保留分片，可稍后重试续传）" % err)
+            return "error"
+        return "ok"
+
+    # -------------------- 下载源过期 / 自动续链 --------------------
+
+    def _set_expired(self, msg):
+        """进入「已过期」状态：保留分片，等待换新地址或配置续链命令。"""
+        self.error = msg
+        self._set_state("expired")
+        self._log(msg)
+
+    def _handle_expiry(self):
+        """下载源疑似过期：尝试自动续链。返回 True 表示已换新地址、可继续。"""
+        reason = self.error or "原因未知"
+        progress = self.downloaded_total()
+        if self._refresh_last_bytes is not None and progress <= self._refresh_last_bytes:
+            self._refresh_strikes += 1
+        else:
+            self._refresh_strikes = 0
+        self._refresh_last_bytes = progress
+        if self._refresh_strikes >= MAX_REFRESH_STRIKES:
+            self._set_expired("下载源持续过期（连续 %d 次自动续链后仍无下载进展）。"
+                              "请更新下载地址后从断点继续（已下载分片均保留）。"
+                              % self._refresh_strikes)
+            return False
+        if self._refresh_rounds >= MAX_REFRESH_ROUNDS:
+            self._set_expired("自动续链接连尝试 %d 次仍未完成下载。请更新下载地址后"
+                              "从断点继续（已下载分片均保留）。" % self._refresh_rounds)
+            return False
+        self._refresh_rounds += 1
+        if self._refresh_hook is None:
+            self._set_expired("下载源已过期或失效（%s）。请更新下载地址后从断点继续"
+                              "（已下载分片均保留）。" % reason)
+            return False
+        self._log("尝试自动获取新的下载地址（第 %d 次）..." % self._refresh_rounds)
+        new_url = run_refresh_hook(self._refresh_hook, self.url, self._log)
+        if not new_url:
+            self._set_expired("自动续链未获取到有效的新地址（%s）。请更新下载地址后"
+                              "从断点继续（已下载分片均保留）。" % reason)
+            return False
+        ok, why = self._validate_new_url(new_url)
+        if not ok:
+            self._set_expired("自动续链得到的新地址不可用：%s。请更新下载地址后"
+                              "从断点继续（已下载分片均保留）。" % why)
+            return False
+        self._log("已自动切换到新地址，从断点继续: %s" % new_url)
+        self.url = new_url
+        self._save_meta()
+        return True
+
+    def _validate_new_url(self, new_url):
+        """校验续链得到的新地址与当前任务是否指向同一文件。返回 (ok, 原因)。"""
+        try:
+            total2, accept2, etag2, _cd, _ct = self._probe_url(new_url)
+        except Exception as e:
+            return False, "请求失败（%s）" % e
+        if self.total and total2:
+            if total2 != self.total:
+                return False, ("文件大小不一致（原 %d 字节 / 新 %d 字节），"
+                               "可能不是同一个文件" % (self.total, total2))
+        elif self.total and not total2:
+            return False, "无法读取新地址的文件大小"
+        if (self._etag and etag2 and self._etag != etag2
+                and not self._etag.startswith("W/") and not etag2.startswith("W/")):
+            return False, "文件内容指纹（ETag）与旧地址不一致，可能不是同一个文件"
+        if self._use_range and self.total and not accept2:
+            return False, "新地址不支持分段下载（无法从断点继续）"
+        return True, ""
+
+    def _segment_worker(self, i, idx, start, end, results):
+        """单个分片的工作线程：带重试地下载分片。"""
+        try:
+            self._download_segment(idx, start, end)
+            results[i] = None
+        except CancelledError:
+            results[i] = None            # 取消不算失败
+        except RangeNotSupportedError:
+            results[i] = "degrade"
+        except Exception as e:
+            results[i] = e               # 保留异常对象：主流程区分「过期/普通错误」
+
+    def _download_segment(self, idx, start, end):
+        """下载第 idx 个分片（区间 [start, end]，end 为 None 时到文件末尾）。"""
+        part_path = self._part_path(idx)
+        expected = None if end is None else (end - start + 1)
+        done = 0
+        if os.path.exists(part_path):
+            done = os.path.getsize(part_path)
+            if not self._use_range and done > 0:
+                # 整包模式无法从中间续传：任何残留都从头重来，避免重复拼接
+                self._log("单线程整包模式：清除旧的不完整数据（%d 字节）后重新下载" % done)
+                os.remove(part_path)
+                with self._lock:
+                    self._resume_bytes = max(0, self._resume_bytes - done)
+                done = 0
+            if expected is not None:
+                if done > expected:
+                    # 旧版本在网络重试后可能从过期的偏移继续请求，造成重复
+                    # 追加。该分片内容已不能信任，删掉后只重下这一片。
+                    self._log("分片 %d 大小异常（%d / %d），将重新下载"
+                              % (idx, done, expected))
+                    os.remove(part_path)
+                    with self._lock:
+                        self._resume_bytes = max(0, self._resume_bytes - done)
+                    done = 0
+                elif done == expected:
+                    self._log("分片 %d 已完成，跳过（%d 字节）" % (idx, done))
+                    return
+
+        with self._lock:
+            self._segment_downloaded[idx] = done
+        attempt = 0
+        while True:
+            if self._cancel_evt.is_set():
+                raise CancelledError()
+            self._pause_evt.wait()
+            try:
+                self._download_one_attempt(idx, start, end, part_path, done, expected)
+                return
+            except CancelledError:
+                raise
+            except (RangeNotSupportedError, UrlExpiredError):
+                raise
+            except Exception as e:
+                # 这一次尝试即使报错，也可能已将部分数据写入磁盘。重新读取
+                # 实际长度，下一次 Range 请求从正确的位置续传，避免重复追加。
+                if os.path.exists(part_path):
+                    done = os.path.getsize(part_path)
+                    if not self._use_range and done > 0:
+                        # 整包（非分段）模式无法从中间续传：清掉重来，避免重复拼接
+                        os.remove(part_path)
+                        with self._lock:
+                            self._resume_bytes = max(0, self._resume_bytes - done)
+                        done = 0
+                    elif expected is not None and done > expected:
+                        os.remove(part_path)
+                        with self._lock:
+                            self._resume_bytes = max(0, self._resume_bytes - done)
+                        done = 0
+                with self._lock:
+                    self._segment_downloaded[idx] = done
+                attempt += 1
+                expires_like = is_expiry_http_error(e)
+                if attempt >= (EXPIRY_MAX_ATTEMPTS if expires_like else MAX_RETRY):
+                    if expires_like:
+                        # 链接很可能已过期：交给主流程走自动续链 / 提示换址
+                        raise UrlExpiredError(describe_expiry(e)) from e
+                    raise
+                if expires_like:
+                    wait = attempt          # 过期类错误：1s、2s 快速重试后即上报
+                else:
+                    wait = min(2 ** attempt, 8)
+                self._log("分片 %d 第 %d 次重试（%s），%.1fs 后继续" % (idx, attempt, e, wait))
+                time.sleep(wait)
+
+    def _download_one_attempt(self, idx, start, end, part_path, done, expected):
+        """执行一次分片下载尝试，成功后返回。"""
+        headers = {"User-Agent": DEFAULT_UA, "Accept": "*/*"}
+        if self._use_range and start is not None:
+            if end is not None:
+                headers["Range"] = "bytes=%d-%d" % (start + done, end)
+            else:
+                headers["Range"] = "bytes=%d-" % (start + done)
+        self._merge_extra_headers(headers)
+
+        req = urllib.request.Request(self.url, headers=headers)
+        try:
+            resp = http_open(req, proxy=self.proxy, context=self.context)
+        except urllib.error.HTTPError as e:
+            if e.code == 416:
+                # 区间不可满足：说明该分片实际上已下完或文件已变化
+                if expected is not None and done >= expected:
+                    return
+                raise
+            raise
+        status = getattr(resp, "status", 200)
+        try:
+            # 收到 Range 后必须返回精确的 206 区间。此前仅在 done == 0
+            # 时检查 200，重试时可能把错误范围的数据追加到已有分片。
+            if self._use_range and start is not None and expected is not None:
+                requested_start = start + done
+                content_range = resp.headers.get("Content-Range", "")
+                match = re.match(r"bytes\s+(\d+)-(\d+)/(\d+|\*)", content_range,
+                                 re.IGNORECASE)
+                if status != 206 or not match or int(match.group(1)) != requested_start:
+                    self._log("分片 %d 的 Range 响应无效（状态 %s，%s）"
+                              % (idx, status, content_range or "无 Content-Range"))
+                    ctype = (resp.headers.get("Content-Type") or "").lower()
+                    if ("text/html" in ctype
+                            and "text/html" not in (self._content_type or "").lower()):
+                        # 服务器把错误网页当内容返回（链接过期/需重新登录的典型表现）
+                        raise UrlExpiredError(
+                            "服务器返回了网页而不是文件内容（链接可能已过期）")
+                    # 主流程会清理不可信分片，并退回单线程完整下载。
+                    raise RangeNotSupportedError()
+                if int(match.group(2)) > end:
+                    raise PartialDownloadError(
+                        "分片 %d 响应范围超出请求: %s" % (idx, content_range))
+            mode = "ab" if done > 0 else "wb"
+            with open(part_path, mode) as f:
+                while True:
+                    if self._cancel_evt.is_set():
+                        raise CancelledError()
+                    self._pause_evt.wait()
+                    chunk = resp.read(CHUNK_SIZE)
+                    if not chunk:
+                        break
+                    if expected is not None and done + len(chunk) > expected:
+                        raise PartialDownloadError(
+                            "分片 %d 返回的数据超出请求范围" % idx)
+                    f.write(chunk)
+                    done += len(chunk)
+                    with self._lock:
+                        self._downloaded += len(chunk)
+                        self._segment_downloaded[idx] = done
+                    self._throttle(len(chunk))
+        finally:
+            resp.close()
+        # 校验分片完整性（短读保护）
+        if expected is not None and done < expected:
+            raise PartialDownloadError(
+                "分片 %d 短读: got %d / expect %d" % (idx, done, expected))
+
+    # -------------------- 限速 --------------------
+
+    def _throttle(self, nbytes):
+        """全局严格限速：每秒配额 max_rate 字节，超额线程等待窗口结束再续。"""
+        if self.max_rate <= 0:
+            return
+        while True:
+            with self._lock:
+                now = time.time()
+                if now - self._rate_start >= 1.0:
+                    self._rate_start = now
+                    self._rate_bytes = 0
+                self._rate_bytes += nbytes
+                if self._rate_bytes <= self.max_rate:
+                    return
+                # 配额用尽：回退本次计数，睡到窗口结束
+                self._rate_bytes -= nbytes
+                wait = (self._rate_start + 1.0) - now
+            if wait > 0:
+                time.sleep(wait)
+
+    # -------------------- 合并 --------------------
+
+    def _merge(self):
+        """按分片顺序合并为最终文件，校验大小后清理临时文件。"""
+        self._set_state("merging")
+        # 磁盘空间预检
+        try:
+            usage = shutil.disk_usage(self.output_dir)
+            need = (self.total or 0) - self._resume_bytes - self._downloaded
+            if need > 0 and need > usage.free:
+                raise IOError("磁盘空间不足：需要 %.1f MB，剩余 %.1f MB"
+                              % (need / 1048576, usage.free / 1048576))
+        except OSError:
+            pass
+
+        tmp_final = self.final_path + ".tdm.tmp"
+        with open(tmp_final, "wb") as out:
+            for idx, _s, _e in self._segments:
+                p = self._part_path(idx)
+                if not os.path.exists(p):
+                    raise IOError("缺少分片文件: %s" % p)
+                with open(p, "rb") as fin:
+                    shutil.copyfileobj(fin, out, CHUNK_SIZE)
+        # 大小校验
+        if self.total:
+            actual = os.path.getsize(tmp_final)
+            if actual != self.total:
+                os.remove(tmp_final)
+                raise IOError("合并后大小不一致：got %d / expect %d" % (actual, self.total))
+        os.replace(tmp_final, self.final_path)
+        self._cleanup()
+
+    # -------------------- 统计 --------------------
+
+    def downloaded_total(self):
+        """当前总已下载字节数（恢复分片 + 本次写入）。"""
+        with self._lock:
+            return self._resume_bytes + self._downloaded
+
+    def get_segments(self):
+        """返回 (名称, 已下载, 总量, 单位)，仅复制选中任务的内存快照。"""
+        with self._lock:
+            return [("%02d" % (idx + 1), self._segment_downloaded.get(idx, 0),
+                     end - start + 1 if end is not None else self.total, "B")
+                    for idx, start, end in self._segments]
+
+    def get_stats(self):
+        """返回进度统计字典，供 GUI/CLI 轮询。"""
+        now = time.time()
+        d = self.downloaded_total()
+        if now - self._last_time >= 0.5:
+            self._speed = (d - self._last_bytes) / (now - self._last_time)
+            self._last_bytes = d
+            self._last_time = now
+        speed = max(0.0, self._speed)
+        progress = 0.0
+        eta = None
+        if self.total:
+            progress = min(1.0, d / self.total)
+            if speed > 0 and d < self.total:
+                eta = (self.total - d) / speed
+        return {
+            "state": self.state,
+            "filename": self.filename,
+            "url": self.url,
+            "downloaded": d,
+            "total": self.total,
+            "progress": progress,
+            "speed": speed,
+            "eta": eta,
+            "threads": self.threads,
+            "error": self.error,
+            "final_path": self.final_path,
+        }

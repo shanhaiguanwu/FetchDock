@@ -1,0 +1,11 @@
+{
+  "baidu": ["baidu.com", "baidupcs.com", "bdstatic.com"],
+  "ali": ["aliyundrive.com", "aliyundrive.net", "alipan.com", "alicloudccp.com", "aliyundrive.cloud", "aliyuncs.com"],
+  "mobile": ["139.com", "cmecloud.cn"],
+  "telecom": ["189.cn"],
+  "xunlei": ["xunlei.com"],
+  "guangya": ["guangyapan.com", "guangyacdn.com"],
+  "quark": ["quark.cn"],
+  "uc": ["uc.cn"],
+  "123": ["123pan.com", "123pan.cn", "123684.com", "123865.com", "123952.com", "123912.com", "cjjd19.com"]
+}

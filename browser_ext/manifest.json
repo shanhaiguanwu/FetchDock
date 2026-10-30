@@ -1,0 +1,142 @@
+{
+  "manifest_version": 3,
+  "name": "FetchDock 下载助手",
+  "version": "2.0.0",
+  "description": "网盘选中文件一键取直链、启动本机下载器并添加任务；含网页资源抓取，无需脚本管理器。",
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "permissions": [
+    "contextMenus",
+    "nativeMessaging",
+    "storage",
+    "notifications",
+    "webRequest",
+    "cookies"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "<all_urls>"
+      ],
+      "js": [
+        "shared.js",
+        "linkswift-launch.js",
+        "content.js"
+      ],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "*://pan.baidu.com/disk/home*",
+        "*://yun.baidu.com/disk/home*",
+        "*://pan.baidu.com/disk/timeline*",
+        "*://yun.baidu.com/disk/timeline*",
+        "*://pan.baidu.com/disk/main*",
+        "*://yun.baidu.com/disk/main*",
+        "*://pan.baidu.com/youth/pan/main*",
+        "*://yun.baidu.com/youth/pan/main*",
+        "*://pan.baidu.com/disk/base*",
+        "*://yun.baidu.com/disk/base*",
+        "*://pan.baidu.com/pfile/*",
+        "*://yun.baidu.com/pfile/*",
+        "*://pan.baidu.com/s/*",
+        "*://pan.baidu.com/aipan/*",
+        "*://yun.baidu.com/s/*",
+        "*://yun.baidu.com/aipan/*",
+        "*://pan.baidu.com/share/*",
+        "*://yun.baidu.com/share/*",
+        "*://pan.baidu.com/embed/*",
+        "*://yun.baidu.com/embed/*",
+        "*://openapi.baidu.com/*",
+        "*://www.aliyundrive.com/s/*",
+        "*://www.aliyundrive.com/drive*",
+        "*://www.alipan.com/s/*",
+        "*://www.alipan.com/drive*",
+        "*://yun.139.com/*",
+        "*://caiyun.139.com/*",
+        "*://cloud.189.cn/web/*",
+        "*://pan.xunlei.com/*",
+        "*://www.guangyapan.com/*",
+        "*://pan.quark.cn/*",
+        "*://drive.uc.cn/*",
+        "*://*.123pan.com/*",
+        "*://*.123pan.cn/*",
+        "*://*.123684.com/*",
+        "*://*.123865.com/*",
+        "*://*.123952.com/*",
+        "*://*.123912.com/*"
+      ],
+      "js": [
+        "shared.js",
+        "cloud-content.js"
+      ],
+      "run_at": "document_start",
+      "world": "ISOLATED"
+    },
+    {
+      "matches": [
+        "*://pan.baidu.com/disk/home*",
+        "*://yun.baidu.com/disk/home*",
+        "*://pan.baidu.com/disk/timeline*",
+        "*://yun.baidu.com/disk/timeline*",
+        "*://pan.baidu.com/disk/main*",
+        "*://yun.baidu.com/disk/main*",
+        "*://pan.baidu.com/youth/pan/main*",
+        "*://yun.baidu.com/youth/pan/main*",
+        "*://pan.baidu.com/disk/base*",
+        "*://yun.baidu.com/disk/base*",
+        "*://pan.baidu.com/pfile/*",
+        "*://yun.baidu.com/pfile/*",
+        "*://pan.baidu.com/s/*",
+        "*://pan.baidu.com/aipan/*",
+        "*://yun.baidu.com/s/*",
+        "*://yun.baidu.com/aipan/*",
+        "*://pan.baidu.com/share/*",
+        "*://yun.baidu.com/share/*",
+        "*://pan.baidu.com/embed/*",
+        "*://yun.baidu.com/embed/*",
+        "*://openapi.baidu.com/*",
+        "*://www.aliyundrive.com/s/*",
+        "*://www.aliyundrive.com/drive*",
+        "*://www.alipan.com/s/*",
+        "*://www.alipan.com/drive*",
+        "*://yun.139.com/*",
+        "*://caiyun.139.com/*",
+        "*://cloud.189.cn/web/*",
+        "*://pan.xunlei.com/*",
+        "*://www.guangyapan.com/*",
+        "*://pan.quark.cn/*",
+        "*://drive.uc.cn/*",
+        "*://*.123pan.com/*",
+        "*://*.123pan.cn/*",
+        "*://*.123684.com/*",
+        "*://*.123865.com/*",
+        "*://*.123952.com/*",
+        "*://*.123912.com/*"
+      ],
+      "js": [
+        "cloud-runtime.js",
+        "cloud/linkswift.js"
+      ],
+      "run_at": "document_start",
+      "world": "MAIN"
+    }
+  ],
+  "action": {
+    "default_title": "多线程下载器：抓取本页可下载资源"
+  },
+  "options_ui": {
+    "page": "options.html"
+  },
+  "minimum_chrome_version": "111"
+}

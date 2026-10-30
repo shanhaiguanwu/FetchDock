@@ -1,0 +1,84 @@
+/* Local task transport, shared with the bundled LinkSwift userscript. */
+(function (root, factory) {
+  if (typeof module === "object" && module.exports) module.exports = factory();
+  else root.TDMClient = factory();
+})(typeof self !== "undefined" ? self : this, function () {
+  "use strict";
+  function create(request, launch) {
+    let port = 0, starting = null;
+    async function find() {
+      const ports = [...new Set([port, ...Array.from({ length: 10 }, (_, i) => 16788 + i)])].filter(Boolean);
+      for (const p of ports) {
+        try {
+          const data = await request("http://127.0.0.1:" + p + "/ping", { timeout: 350 });
+          if (data && data.ok && data.app === "tdm" && data.bridge) {
+            port = p;
+            return p;
+          }
+        } catch (_) { /* try next local port */ }
+      }
+      port = 0;
+      return 0;
+    }
+    async function ensure() {
+      if (starting) return starting;
+      starting = (async () => {
+        if (await find()) return port;
+        if (!launch) throw new Error("下载器未启动，请打开下载器并开启浏览器增强。");
+        const result = await launch();
+        if (!result || !result.ok) throw new Error("启动失败，请检查本机启动器安装和浏览器增强设置。");
+        port = result.port;
+        if (!await find()) throw new Error("下载器启动后未就绪，请查看下载器窗口。");
+        return port;
+      })();
+      try { return await starting; } finally { starting = null; }
+    }
+    async function push(items, options) {
+      options = options || {};
+      if (!Array.isArray(items) || !items.length) throw new Error("没有可提交的任务。");
+      // Build and validate all batches before the first POST.
+      const batches = [];
+      let batch = [];
+      const body = list => JSON.stringify({ source: options.source || "browser-extension",
+        skip_check: options.skip_check === true, items: list });
+      for (const item of items) {
+        let url;
+        try { url = new URL(item.url); } catch (_) { throw new Error("任务地址无效。"); }
+        if (!/^https?:$/.test(url.protocol)) throw new Error("任务必须使用 HTTP/HTTPS。");
+        if (new TextEncoder().encode(body([item])).length > 7 * 1024 * 1024) throw new Error("单个任务过大。");
+        if (batch.length === 50 || new TextEncoder().encode(body([...batch, item])).length > 7 * 1024 * 1024) {
+          batches.push(batch); batch = [];
+        }
+        batch.push(item);
+      }
+      if (batch.length) batches.push(batch);
+      const p = await ensure();
+      const results = [];
+      let added = 0;
+      for (let i = 0; i < batches.length; i++) {
+        let data;
+        try {
+          data = await request("http://127.0.0.1:" + p + "/add", {
+            method: "POST", body: body(batches[i]), timeout: 15000
+          });
+          if (!data || data.ok !== true || !Array.isArray(data.results) ||
+              data.results.length !== batches[i].length ||
+              data.results.some(r => !r || typeof r.ok !== "boolean") ||
+              data.added !== data.results.filter(r => r.ok).length) throw new Error("unconfirmed");
+        } catch (_) {
+          // A timed-out POST may already be accepted. Never automatically resend it.
+          const uncertain = batches[i].map(() => ({ ok: false, uncertain: true,
+            message: "提交结果未确认，请先查看下载器，避免重复提交。" }));
+          const unsent = batches.slice(i + 1).flat().map(() => ({ ok: false, message: "尚未提交" }));
+          return { ok: false, added, uncertain: true, results: results.concat(uncertain, unsent),
+            error: "部分提交结果未确认，请先查看下载器。" };
+        }
+        added += data.added;
+        results.push(...data.results);
+      }
+      return { ok: true, added, results };
+    }
+    return { find, ensure, push };
+  }
+  return { create };
+});

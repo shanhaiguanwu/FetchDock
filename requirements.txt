@@ -1,0 +1,5 @@
+# FetchDock 可选依赖清单
+# 核心功能全部基于 Python 标准库（urllib/threading/tkinter），无需任何第三方包即可使用。
+# 以下为可选依赖：仅当需要下载 AES-128 加密的 HLS 流时，才需要安装 pycryptodome。
+# 安装命令：pip install -r requirements.txt
+pycryptodome>=3.20
