@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "FetchDock 下载助手",
-  "version": "2.0.1",
+  "version": "2.0.2",
   "description": "网盘选中文件一键取直链、启动本机下载器并添加任务；含网页资源抓取，无需脚本管理器。",
   "icons": {
     "16": "icons/icon16.png",

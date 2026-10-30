@@ -1,5 +1,7 @@
 """Media routing and manifest regressions found by the full-format download matrix."""
+import io
 import unittest
+from unittest.mock import MagicMock, patch
 import xml.etree.ElementTree as ET
 
 from dash_downloader import DashDownloader
@@ -56,6 +58,22 @@ class MediaTests(unittest.TestCase):
         task = VideoDownloader("https://example.test/video", ".")
         task._parse_line('FETCHDOCK_FILEPATH=C:/downloads/finished video.mp4\n')
         self.assertEqual(task.final_path, "C:/downloads/finished video.mp4")
+
+    def test_ytdlp_output_encoding_preserves_non_ascii_final_path(self):
+        task = VideoDownloader("https://example.test/video", ".")
+        process = MagicMock()
+        process.wait.return_value = 0
+        process.stdout = io.StringIO("FETCHDOCK_FILEPATH=C:/下载/视频.mp4\n")
+        process.stderr = io.StringIO("")
+        with patch("video_downloader.find_ytdlp", return_value="yt-dlp.exe"), \
+                patch("video_downloader.find_ffmpeg_dir", return_value=None), \
+                patch("video_downloader.subprocess.Popen", return_value=process) as start:
+            task._run()
+        args = start.call_args.args[0]
+        self.assertEqual(args[args.index("--encoding") + 1], "utf-8")
+        self.assertEqual(start.call_args.kwargs["encoding"], "utf-8")
+        self.assertEqual(task.final_path, "C:/下载/视频.mp4")
+        self.assertEqual(task.state, "done")
 
 
 if __name__ == "__main__":

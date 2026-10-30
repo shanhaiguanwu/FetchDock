@@ -27,7 +27,8 @@
     }
     page.addEventListener("message", event => {
       const msg = event.data;
-      if (event.source !== page || event.origin !== page.location.origin || !msg) return;
+      // Privileged extension messages may hide their source; keep origin and request checks.
+      if ((event.source !== page && event.source !== null) || event.origin !== page.location.origin || !msg) return;
       if (msg.channel === "TDM_CLOUD_READY") {
         for (const [key, entry] of pending) if (entry.init) post({ id: key, op: "init" });
         return;

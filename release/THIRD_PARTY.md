@@ -4,11 +4,11 @@ FetchDock: AGPL-3.0-or-later. Application source and build scripts are included 
 
 | Component | Version | License / source |
 | --- | --- | --- |
-| CPython | 3.13.3 | Python Software Foundation license; https://www.python.org/downloads/release/python-3133/ |
+| CPython | 3.13.5 | Python Software Foundation license; https://www.python.org/downloads/release/python-3135/ |
 | Tcl/Tk | 8.6 | Tcl/Tk licenses; https://www.tcl.tk/software/tcltk/ |
 | pycryptodome | 4.2.0 | BSD / public-domain components, see licenses/pycryptodome/; https://github.com/Legrandin/pycryptodome |
 | PyInstaller bootloader | 6.22.3 | GPL with the PyInstaller bootloader exception; https://github.com/pyinstaller/pyinstaller/tree/v6.22.3 |
-| cffi / pycparser | 2.0.0 / 3.0 | MIT / BSD; see licenses/cffi and licenses/pycparser; https://github.com/python-cffi/cffi and https://github.com/eliben/pycparser |
+| cffi / pycparser | 2.1.1 / 3.12 | MIT / BSD; see licenses/cffi and licenses/pycparser; https://github.com/python-cffi/cffi and https://github.com/eliben/pycparser |
 | FFmpeg and ffprobe | 9.0.2 Gyan Essentials | GPLv3 build; bin/FFmpeg-LICENSE.txt; https://github.com/GyanD/codexffmpeg/releases/tag/9.0.2 ; upstream source https://ffmpeg.org/releases/ffmpeg-9.0.2.tar.xz |
 | yt-dlp Windows executable | 2026.10.26 | Bundled executable GPLv3+; application Unlicense; bin/yt-dlp-LICENSE.txt and bin/yt-dlp-THIRD_PARTY_LICENSES.txt; https://github.com/yt-dlp/yt-dlp/releases/tag/2026.10.26 |
 | LinkSwift and extension dependencies | fixed bundled versions | See ATTRIBUTION.md and browser_ext/THIRD_PARTY.md |

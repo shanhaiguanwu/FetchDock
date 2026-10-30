@@ -113,7 +113,7 @@ try:
     for tool in ("ffmpeg", "ffprobe", "yt-dlp"):
         result = subprocess.run([str(app_dir / ("bin/%s.exe" % tool)), "--version" if tool == "yt-dlp" else "-version"], capture_output=True, timeout=10)
         assert result.returncode == 0
-    assert json.loads((app_dir / "browser_ext/manifest.json").read_text(encoding="utf-8"))["version"] == "2.0.1"
+    assert json.loads((app_dir / "browser_ext/manifest.json").read_text(encoding="utf-8"))["version"] == "2.0.2"
     print("PASS: installed GUI, binary native protocol, registration, HTTP bytes, HLS, AES-HLS, DASH, bundled tools, extension version")
     print("Isolated user data:", settings)
 finally:

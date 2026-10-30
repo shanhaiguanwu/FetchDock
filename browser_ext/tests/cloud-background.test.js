@@ -57,6 +57,33 @@ test("integrated push preserves headers and attaches Quark share cookie only to 
   assert.equal(f.tasks[1].headers.Cookie, undefined);
 });
 
+test("Quark file downloads receive target login cookies as well as the share cookie", async () => {
+  const f = fixture("https://pan.quark.cn/s/fixture");
+  const download = "https://dl-c-zb-u.drive.quark.cn/fixture/file";
+  const lookups = [];
+  f.chrome.cookies.getAll = async ({ url }) => {
+    lookups.push(url);
+    if (url === "https://drive-social-api.quark.cn/")
+      return [{ name: "__pugs", value: "share-http-only" }];
+    if (url === download) return [
+      { name: "__puus", value: "login-http-only", httpOnly: true },
+      { name: "session", value: "browser-session" }
+    ];
+    throw new Error("unexpected cookie target");
+  };
+  const result = await f.rpc("push", { items: [
+    { url: download, headers: { cookie: "session=page-session; __pugs=stale", "User-Agent": "PanUA", Referer: "" } },
+    { url: "https://quark.cn.evil.example/file", headers: {} }
+  ] });
+  assert.equal(result.ok, true);
+  assert.deepEqual(lookups, ["https://drive-social-api.quark.cn/", download]);
+  assert.equal(f.tasks[0].headers.cookie, "session=page-session; __puus=login-http-only; __pugs=share-http-only");
+  assert.equal(f.tasks[0].headers["User-Agent"], "PanUA");
+  assert.equal(f.tasks[0].headers.Referer, "");
+  assert.equal(f.tasks[1].headers.Cookie, undefined);
+  assert.ok(!JSON.stringify(result).includes("login-http-only"));
+});
+
 test("native response chunks relay while cookie updates stay out of the page messages", async () => {
   const f = fixture();
   const { port, values } = f.connect();
@@ -77,6 +104,23 @@ test("native response chunks relay while cookie updates stay out of the page mes
   assert.equal(f.saved[0].domain, undefined);
   assert.equal(f.saved[0].sameSite, "strict");
   assert.equal(f.saved[1].removed, "old");
+});
+
+test("Quark share passes browser HttpOnly login cookies to native code, not page headers", async () => {
+  for (const anonymous of [false, true]) {
+    const f = fixture("https://pan.quark.cn/s/fixture");
+    const login = { name: "__puus", value: "fixture-login", domain: ".quark.cn", httpOnly: true };
+    const lookups = [];
+    f.chrome.cookies.getAll = async query => { lookups.push(query.url); return [login]; };
+    const { port, values } = f.connect();
+    port.onMessage.fire({ url: "https://drive-social-api.quark.cn/download", method: "POST",
+      headers: { Cookie: "__pugs=share-token" }, anonymous });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(lookups, anonymous ? [] : ["https://drive-social-api.quark.cn/download"]);
+    assert.deepEqual(f.native.posted[0].cookies, anonymous ? [] : [login]);
+    assert.equal(f.native.posted[0].headers.Cookie, "__pugs=share-token");
+    assert.ok(!JSON.stringify(values).includes("fixture-login"));
+  }
 });
 
 test("Quark API replaces empty HttpOnly cookie overrides only for authenticated Quark requests", async () => {

@@ -1,4 +1,4 @@
-# FetchDock 2.0.1 Windows x64
+# FetchDock 2.0.2 Windows x64
 
 运行安装程序后，从开始菜单启动 FetchDock。已包含 Python、tkinter、加密 HLS 依赖、ffmpeg、ffprobe 和 yt-dlp，无需另装 Python 或 Node.js。
 
@@ -19,7 +19,7 @@
 
 应用采用 AGPL-3.0-or-later，详见 LICENSE 和 ATTRIBUTION.md。浏览器扩展中的第三方许可见 browser_ext/THIRD_PARTY.md。视频工具许可和来源见 bin/ 与 THIRD_PARTY.md。
 
-对应源码及构建脚本随 GitHub 的 FetchDock-v2.0.1 发布提供：
-https://github.com/shanhaiguanwu/Codex_workspace/releases/tag/FetchDock-v2.0.1
+对应源码及构建脚本随 GitHub 的 FetchDock-v2.0.2 发布提供：
+https://github.com/shanhaiguanwu/Codex_workspace/releases/tag/FetchDock-v2.0.2
 
 此安装包没有代码签名证书；请通过发布页的 SHA-256 清单核对文件来源。

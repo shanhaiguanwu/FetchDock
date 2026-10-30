@@ -16,8 +16,8 @@
     const pugs = cookies.find(cookie => cookie.name === "__pugs");
     if (!pugs) return;
     const key = Object.keys(headers).find(key => key.toLowerCase() === "cookie") || "Cookie";
-    const rest = String(headers[key] || "").split(";")
-      .filter(part => part.trim() && !part.trim().startsWith("__pugs="));
+    const rest = String(headers[key] || "").split(";").map(part => part.trim())
+      .filter(part => part && !part.startsWith("__pugs="));
     headers[key] = rest.concat("__pugs=" + pugs.value).join("; ");
   }
   function attach(chrome, shared, transport) {
@@ -54,6 +54,16 @@
             for (const item of items) {
               const host = new URL(item.url).hostname;
               if (host !== "quark.cn" && !host.endsWith(".quark.cn")) continue;
+              const targetCookies = await chrome.cookies.getAll({ url: item.url });
+              const key = Object.keys(item.headers).find(key => key.toLowerCase() === "cookie") || "Cookie";
+              const parts = String(item.headers[key] || "").split(";").map(part => part.trim()).filter(Boolean);
+              const names = new Set(parts.map(part => part.split("=")[0].trim()));
+              // Download tasks need the target's HttpOnly login cookies too, not just __pugs.
+              for (const cookie of targetCookies) {
+                if (names.has(cookie.name)) continue;
+                parts.push(cookie.name + "=" + cookie.value); names.add(cookie.name);
+              }
+              if (parts.length) item.headers[key] = parts.join("; ");
               addPugs(item.headers, cookies);
             }
           }

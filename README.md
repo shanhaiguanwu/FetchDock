@@ -4,7 +4,7 @@ Windows 安装包与便携版见 [GitHub Releases](https://github.com/shanhaigua
 
 本机多线程下载器与网盘浏览器助手。扩展已整合 LinkSwift 的网盘适配：在网页勾选文件后点击推送，即可启动桌面下载器、获取直链并添加任务，**无需篡改猴或脚本猫**。
 
-版本：**2.0.0**。运行方式：Windows 桌面程序 + Edge/Chrome 扩展；本地桥接仅监听 127.0.0.1。
+版本：**2.0.2**。运行方式：Windows 桌面程序 + Edge/Chrome 扩展；本地桥接仅监听 127.0.0.1。
 
 ## 功能
 

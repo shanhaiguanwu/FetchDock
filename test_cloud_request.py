@@ -76,6 +76,69 @@ class CloudRequestTests(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 cloud_request.stream_request({**base, **bad}, lambda _: None)
 
+    def test_explicit_share_cookie_keeps_browser_login_cookies(self):
+        captured = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                cookie = self.headers.get("Cookie", "")
+                captured.append(cookie)
+                if self.path == "/redirect":
+                    self.send_response(302)
+                    self.send_header("Location", "http://localhost:%d/api" % self.server.server_port)
+                    self.end_headers()
+                    return
+                code = 0 if "__puus=browser-login" in cookie.split("; ") else 23018
+                body = json.dumps({"code": code}).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        cookies = [{"name": name, "value": value, "domain": "127.0.0.1", "path": path,
+                    "hostOnly": True, "httpOnly": True, "secure": secure}
+                   for name, value, path, secure in [
+                       ("__puus", "browser-login", "/", False),
+                       ("__pugs", "old-share", "/", False),
+                       ("other_path", "private", "/elsewhere", False),
+                       ("secure_only", "private", "/", True)]]
+        try:
+            for headers, browser_cookies, expected_code in [
+                ({"Cookie": "__pugs=share-token"}, cookies, 0),
+                ({"cookie": "__pugs=share-token"}, cookies, 0),
+                ({"Cookie": ""}, cookies, 0),
+                ({}, cookies, 0),
+                ({"Cookie": "__pugs=share-token"}, [], 23018),
+            ]:
+                with self.subTest(headers=headers, authenticated=bool(browser_cookies)):
+                    frames = []
+                    with patch.object(cloud_request, "allowed_url", return_value=True):
+                        cloud_request.stream_request({"page": "https://pan.quark.cn/s/fixture",
+                            "url": "http://127.0.0.1:%d/api" % server.server_port,
+                            "headers": headers, "cookies": browser_cookies}, frames.append)
+                    body = b"".join(base64.b64decode(f["data"]) for f in frames if f["type"] == "data")
+                    self.assertEqual(json.loads(body)["code"], expected_code)
+                    self.assertNotIn("other_path=", captured[-1])
+                    self.assertNotIn("secure_only=", captured[-1])
+                    if headers.get("Cookie") or headers.get("cookie"):
+                        self.assertIn("__pugs=share-token", captured[-1])
+                        self.assertNotIn("__pugs=old-share", captured[-1])
+                    self.assertNotIn("browser-login", json.dumps(frames))
+            frames = []
+            with patch.object(cloud_request, "allowed_url", return_value=True):
+                cloud_request.stream_request({"page": "https://pan.quark.cn/s/fixture",
+                    "url": "http://127.0.0.1:%d/redirect" % server.server_port,
+                    "headers": {"Cookie": "__pugs=share-token"}, "cookies": cookies}, frames.append)
+            self.assertIn("__puus=browser-login", captured[-2])
+            self.assertEqual(captured[-1], "")  # Do not forward merged credentials to another host.
+        finally:
+            server.shutdown(); server.server_close()
+
     def test_native_protocol_streams_cloud_messages_and_sanitizes_failures(self):
         def call(message):
             raw = json.dumps(message).encode()

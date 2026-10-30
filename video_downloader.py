@@ -182,7 +182,7 @@ class VideoDownloader:
             self._set_state("error")
             return
         fdir = find_ffmpeg_dir()
-        args = [ytdlp, "--no-playlist", "--no-warnings",
+        args = [ytdlp, "--encoding", "utf-8", "--no-playlist", "--no-warnings",
                 "--print", "after_move:FETCHDOCK_FILEPATH=%(filepath)s", "--no-quiet",
                 "--newline", "-N", str(self.max_workers),
                 "-f", "bv*+ba/b", "--merge-output-format", "mp4",

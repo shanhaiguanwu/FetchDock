@@ -11,6 +11,22 @@ import urllib.request
 POLICY = json.loads(Path(__file__).with_name("cloud_policy.json").read_text(encoding="utf-8"))
 
 
+def merge_request_cookies(request, jar):
+    explicit_cookie = request.get_header("Cookie")
+    if explicit_cookie is None:
+        jar.add_cookie_header(request)
+        return
+    request.remove_header("Cookie")
+    jar.add_cookie_header(request)
+    parts = [part.strip() for part in explicit_cookie.split(";") if part.strip()]
+    names = {part.partition("=")[0].strip() for part in parts}
+    parts.extend(part.strip() for part in request.get_header("Cookie", "").split(";")
+                 if part.strip() and part.partition("=")[0].strip() not in names)
+    request.remove_header("Cookie")
+    if parts:
+        request.add_header("Cookie", "; ".join(parts))
+
+
 def matches(host, domains):
     return any(host == domain or host.endswith("." + domain) for domain in domains)
 
@@ -94,6 +110,8 @@ def stream_request(message, emit):
     opener = urllib.request.build_opener(Redirect(), urllib.request.HTTPCookieProcessor(jar))
     request = urllib.request.Request(url, data=data.encode("utf-8") if data is not None else None,
                                      headers=clean, method=method)
+    # An explicit share cookie must not suppress browser HttpOnly login cookies.
+    merge_request_cookies(request, jar)
     try:
         response = opener.open(request, timeout=30)
     except urllib.error.HTTPError as error:

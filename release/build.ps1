@@ -3,6 +3,7 @@ param(
     [string]$Iscc = "$PSScriptRoot\..\.publish\tools\InnoSetup\ISCC.exe"
 )
 $ErrorActionPreference = 'Stop'
+$env:PYTHONIOENCODING = 'utf-8'
 $projectRoot = Split-Path $PSScriptRoot -Parent
 Set-Location -LiteralPath $projectRoot
 & $Python -m PyInstaller --noconfirm --clean --distpath .publish\dist --workpath .publish\work release\FetchDock.spec
@@ -17,7 +18,7 @@ foreach ($file in @('LICENSE','ATTRIBUTION.md','FORMAT_VERIFICATION.md')) {
     Copy-Item -LiteralPath $file -Destination $stage -Force
 }
 Copy-Item -LiteralPath 'release\INSTALL.md','release\THIRD_PARTY.md' -Destination $stage -Force
-$prefix = & $Python -c 'import sys; print(sys.prefix)'
+$prefix = & $Python -c 'import sys; print(sys.base_prefix)'
 Copy-Item -LiteralPath (Join-Path $prefix 'LICENSE.txt') -Destination "$stage\licenses\Python-LICENSE.txt" -Force
 $cryptoLicense = & $Python -c 'import importlib.metadata as m; d=m.distribution("pycryptodome"); print(d.locate_file(next(f for f in d.files if str(f).endswith("licenses/LICENSE.rst"))).parent)'
 Copy-Item -LiteralPath $cryptoLicense -Destination "$stage\licenses\pycryptodome" -Recurse -Force
@@ -29,5 +30,5 @@ foreach ($license in $additionalLicenses) {
 }
 & $Iscc release\FetchDock.iss
 if ($LASTEXITCODE -ne 0) { throw 'Inno Setup failed' }
-Compress-Archive -Path "$stage\*" -DestinationPath '.publish\artifacts\FetchDock-2.0.1-windows-x64-portable.zip' -Force
+Compress-Archive -Path "$stage\*" -DestinationPath '.publish\artifacts\FetchDock-2.0.2-windows-x64-portable.zip' -Force
 Write-Output 'Installer and portable archive are in .publish\artifacts.'

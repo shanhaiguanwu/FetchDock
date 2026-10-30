@@ -48,7 +48,7 @@ def render(source=None):
     "use strict";
     if (window[encodeURIComponent("LinkSwift:主代码")]) return;
     const api = window.TDMCloudRuntime.create(window, ''' + json.dumps(css, ensure_ascii=False) + ''');
-    try { await api.init(); } catch (_) { console.warn("网盘助手初始化失败，请重新加载扩展并刷新页面。"); return; }
+    try { await api.init(); } catch (error) { console.warn("网盘助手初始化失败：" + String(error?.message || error)); return; }
     const oldJQuery = window.jQuery, oldDollar = window.$;
     const oldSwal = window.Swal, oldSweet = window.sweetAlert, oldSwalLower = window.swal, oldMD5 = window.md5;
     const oldSweetalert2 = window.Sweetalert2, oldSweetAlert = window.SweetAlert;
