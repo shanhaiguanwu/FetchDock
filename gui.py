@@ -275,6 +275,9 @@ class DownloaderApp(tk.Tk):
         self.proxy_var.trace_add("write", self._on_proxy_change)
         ttk.Label(self.advanced_panel, text="续链命令（可选）", style="Panel.TLabel").pack(anchor="w", pady=(16, 0))
         self.refresh_cmd_var = tk.StringVar(value=str(self._cfg.get("refresh_cmd", "")))
+        self._refresh_command = self.refresh_cmd_var.get()
+        self.refresh_cmd_var.trace_add("write", lambda *_: setattr(
+            self, "_refresh_command", self.refresh_cmd_var.get().strip()))
         ttk.Entry(self.advanced_panel, textvariable=self.refresh_cmd_var, width=22).pack(fill="x", pady=(8, 4))
         ttk.Button(self.advanced_panel, text="续链说明", style="Panel.TButton",
                    command=self._show_refresh_help).pack(anchor="w")
@@ -557,7 +560,7 @@ class DownloaderApp(tk.Tk):
         self._save_settings()
 
     def _make_task(self, url, out, threads, rate, kind, filename=None, proxy="",
-                   extra_headers=None):
+                   extra_headers=None, source_url=None):
         """按任务类型构造下载器，供新建与恢复共用。"""
         refresh = self._refresh_hook()
         if kind == "hls":
@@ -578,7 +581,7 @@ class DownloaderApp(tk.Tk):
         return DownloadTask(url, out, threads=threads, max_rate=rate,
                             filename=filename, on_log=self._enqueue_log,
                             on_state=self._enqueue_state, proxy=proxy,
-                            refresh=refresh, extra_headers=extra_headers)
+                            refresh=refresh, extra_headers=extra_headers, source_url=source_url)
 
     def _register_task(self, task, kind, rate, proxy="", restored=False, queued=False):
         self.tasks.append(task)
@@ -615,7 +618,10 @@ class DownloaderApp(tk.Tk):
                     extra = None
                 task = self._make_task(url, out, threads, rate, kind,
                                        filename=record.get("filename") or None,
-                                       proxy=proxy, extra_headers=extra)
+                                       proxy=proxy, extra_headers=extra,
+                                       source_url=record.get("source_url"))
+                if isinstance(task, DownloadTask) and record.get("pending_url"):
+                    task.replace_url(record["pending_url"])
                 # 新建对象没有工作线程；标为暂停，让 resume() 重建工作线程。
                 task.state = "paused"
                 task.total = record.get("total")
@@ -658,7 +664,8 @@ class DownloaderApp(tk.Tk):
                 return
 
         proxy = self.proxy_var.get().strip()
-        task = self._make_task(url, output_dir, threads, 0, "http", filename=filename, proxy=proxy)
+        task = self._make_task(url, output_dir, threads, 0, "http", filename=filename,
+                               proxy=proxy, source_url=meta.get("source_url"))
         task.total = total
         task.final_path = os.path.join(output_dir, filename)
         task._use_range = bool(meta.get("use_range", True))
@@ -688,6 +695,11 @@ class DownloaderApp(tk.Tk):
             extra = getattr(task, "extra_headers", None)
             if extra:
                 rec["extra_headers"] = dict(extra)
+            if isinstance(task, DownloadTask):
+                if task.source_url:
+                    rec["source_url"] = task.source_url
+                if task._pending_url:
+                    rec["pending_url"] = task._pending_url
             records.append(rec)
         save_tasks(records)
 
@@ -769,12 +781,16 @@ class DownloaderApp(tk.Tk):
         if not url.startswith(("http://", "https://")):
             messagebox.showerror("地址无效", "请输入以 http:// 或 https:// 开头的下载地址。")
             return
-        task.url = url
+        try:
+            task.replace_url(url)
+        except ValueError as exc:
+            messagebox.showerror("地址无效", str(exc))
+            return
         task.error = None
         if task.state in ("error", "expired"):
             task.state = "paused"
         self._save_pending_tasks()
-        self._log("已更新下载地址，原有分片将保留；点击“继续”开始恢复。")
+        self._log("已保存候选地址；点击“继续”后校验并恢复，原有分片将保留。")
 
     def _cancel(self):
         t = self._selected_task()
@@ -802,7 +818,7 @@ class DownloaderApp(tk.Tk):
         命令在调用时才读取（随改随生效），输出最后一行为新的下载地址。
         """
         def _hook(old_url):
-            cmd = self.refresh_cmd_var.get().strip()
+            cmd = self._refresh_command
             if not cmd:
                 return None
             return make_command_refresh(cmd)(old_url)
@@ -1048,7 +1064,14 @@ class DownloaderApp(tk.Tk):
         if not url.startswith(("http://", "https://")):
             messagebox.showerror("地址无效", "请输入以 http:// 或 https:// 开头的下载地址。")
             return
-        task.url = url
+        if isinstance(task, DownloadTask):
+            try:
+                task.replace_url(url)
+            except ValueError as exc:
+                messagebox.showerror("地址无效", str(exc))
+                return
+        else:
+            task.url = url
         task.error = None
         pe = getattr(task, "_pause_evt", None)
         if pe is not None:

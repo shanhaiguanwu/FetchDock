@@ -88,8 +88,8 @@ def run_refresh_hook(hook, old_url, log=None):
         if log:
             log("续链命令执行失败: %s" % e)
         return None
-    new_url = (new_url or "").strip()
-    if new_url.startswith(("http://", "https://")):
+    new_url = new_url.strip() if isinstance(new_url, str) else ""
+    if valid_download_url(new_url):
         return new_url
     if log:
         log("续链命令未返回有效地址（需输出以 http:// 或 https:// 开头的地址）")
@@ -111,14 +111,43 @@ def make_command_refresh(command, timeout=180):
                               timeout=timeout, env=env, creationflags=flags)
         out = (proc.stdout or b"").decode("utf-8", "replace")
         lines = [ln.strip() for ln in out.splitlines() if ln.strip()]
-        if lines and lines[-1].startswith(("http://", "https://")):
-            return lines[-1]
         if proc.returncode != 0:
             err = (proc.stderr or b"").decode("utf-8", "replace").strip()
             raise RuntimeError("续链命令退出码 %s：%s"
                                % (proc.returncode, err[-200:] or "无错误输出"))
+        if lines and valid_download_url(lines[-1]):
+            return lines[-1]
         return None
     return _hook
+
+
+def valid_download_url(url):
+    if not isinstance(url, str) or re.search(r"[\x00-\x20\x7f]", url):
+        return False
+    try:
+        parsed = urllib.parse.urlsplit(url)
+        port = parsed.port
+        return (parsed.scheme in ("http", "https") and bool(parsed.hostname)
+                and not parsed.username and port != 0)
+    except ValueError:
+        return False
+
+
+def hf_source_url(url):
+    """只认明确的 HF 文件路径，保留原 revision；不猜测 CDN 地址的来源。"""
+    if not valid_download_url(url):
+        return None
+    parsed = urllib.parse.urlsplit(url)
+    if parsed.hostname != "huggingface.co" or parsed.scheme != "https" or parsed.port not in (None, 443):
+        return None
+    if not re.match(r"^/(?:datasets/|spaces/)?[^/]+/[^/]+/(?:blob|resolve)/[^/]+/.+", parsed.path):
+        return None
+    path = re.sub(r"^(/(?:datasets/|spaces/)?[^/]+/[^/]+)/blob/", r"\1/resolve/", parsed.path)
+    query = urllib.parse.parse_qsl(parsed.query, keep_blank_values=True)
+    query = [(key, value) for key, value in query if key != "download"]
+    query.append(("download", "true"))
+    return urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, path,
+                                    urllib.parse.urlencode(query), ""))
 
 
 def http_open(req, timeout=SOCKET_TIMEOUT, proxy=None, context=None):
@@ -222,7 +251,7 @@ class DownloadTask:
 
     def __init__(self, url, output_dir, threads=8, max_rate=0,
                  filename=None, on_log=None, on_state=None, context=None,
-                 proxy=None, refresh=None, extra_headers=None):
+                 proxy=None, refresh=None, extra_headers=None, source_url=None):
         """
         :param url:       下载地址（http/https）
         :param output_dir: 保存目录
@@ -237,8 +266,13 @@ class DownloadTask:
                            下载源过期时用于自动获取新地址
         :param extra_headers: 可选附加请求头 dict（如 Referer/Cookie，
                            浏览器扩展投递任务时使用）
+        :param source_url: 原始下载入口；过期后重新访问，以获取新的跳转地址
         """
-        self.url = url
+        if source_url and not valid_download_url(source_url):
+            raise ValueError("原始下载入口必须是有效的 HTTP/HTTPS 地址")
+        self.source_url = hf_source_url(source_url or url) or source_url
+        self.url = hf_source_url(url) or url
+        self._pending_url = None
         self.output_dir = output_dir
         self.threads = max(MIN_THREADS, min(int(threads), MAX_THREADS))
         self.max_rate = float(max_rate or 0) * 1024.0   # KB/s -> B/s
@@ -289,9 +323,31 @@ class DownloadTask:
         if self.state not in ("idle", "error", "expired"):
             return
         os.makedirs(self.output_dir, exist_ok=True)
-        self._worker = threading.Thread(target=self._run, daemon=True,
+        previous = self._worker
+        if previous is not None and previous.is_alive():
+            if not self._pending_url:
+                return
+            self._cancel_evt.set()
+            self._pause_evt.set()
+        self._set_state("probing")
+
+        def run():
+            if previous is not None and previous.is_alive():
+                previous.join()
+            if self.state == "cancelled":
+                return
+            self._cancel_evt.clear()
+            self._run()
+
+        self._worker = threading.Thread(target=run, daemon=True,
                                         name="task-%s" % id(self))
         self._worker.start()
+
+    def replace_url(self, url):
+        """暂存候选地址；工作线程校验通过后才提交，不在 GUI 线程联网。"""
+        if not valid_download_url(url):
+            raise ValueError("请输入有效的 HTTP/HTTPS 下载地址")
+        self._pending_url = hf_source_url(url) or url
 
     def pause(self):
         """暂停下载（保留分片与元数据，可继续）。"""
@@ -302,6 +358,11 @@ class DownloadTask:
     def resume(self):
         """从暂停/错误/已过期状态继续（保留已有分片续传）。"""
         if self.state not in ("paused", "error", "expired"):
+            return
+        if self._pending_url:
+            self._pause_evt.set()
+            self._set_state("idle")
+            self.start()
             return
         self._pause_evt.set()
         if self.state == "paused":
@@ -382,6 +443,7 @@ class DownloadTask:
             "use_range": self._use_range,
             "degraded": self._degraded,
             "etag": getattr(self, "_etag", None),
+            "source_url": self.source_url,
             "created": time.time(),
         }
         tmp = self._meta_path() + ".tmp"
@@ -393,16 +455,27 @@ class DownloadTask:
             self._log("写元数据失败: %s" % e)
 
     def _load_meta(self):
-        """读取元数据；与当前 URL/文件名/大小不一致时返回 None（重建）。"""
+        """先读取旧文件基准，换址后仍须用它校验，而不是丢弃断点身份。"""
         try:
             with open(self._meta_path(), "r", encoding="utf-8") as f:
                 m = json.load(f)
         except Exception:
             return None
-        if (m.get("url") != self.url or m.get("filename") != self.filename
-                or m.get("total") != self.total):
+        if not isinstance(m, dict) or m.get("filename") != self.filename:
             return None
         return m
+
+    def _restore_resume_identity(self, meta):
+        if not meta or not self._has_parts():
+            return
+        self.total = meta.get("total")
+        self._etag = meta.get("etag")
+        self.threads = max(MIN_THREADS, min(int(meta.get("threads", self.threads)), MAX_THREADS))
+        self._use_range = bool(meta.get("use_range", True))
+        source = meta.get("source_url")
+        if not self.source_url:
+            self.source_url = (hf_source_url(source or meta.get("url")) or
+                               (source if valid_download_url(source) else None))
 
     def _cleanup(self):
         """删除全部分片与元数据。"""
@@ -432,7 +505,7 @@ class DownloadTask:
     def _probe_url(self, url):
         """
         探测任意 URL 的资源信息。
-        :return: (total, accept_ranges, etag, content_disposition, content_type)
+        :return: (total, accept_ranges, etag, content_disposition, content_type, final_url)
         total 为 None 表示未知大小；accept_ranges=False 表示不支持分段。
         """
         headers = {
@@ -442,46 +515,48 @@ class DownloadTask:
         }
         self._merge_extra_headers(headers)
         req = urllib.request.Request(url, headers=headers)
-        resp = http_open(req, proxy=self.proxy, context=self.context)
+        try:
+            resp = http_open(req, proxy=self.proxy, context=self.context)
+        except urllib.error.HTTPError as exc:
+            exc.close()
+            raise
         total = None
         accept_ranges = False
         etag = None
         cd = None
         ctype = ""
         try:
+            final_url = resp.geturl()
             status = getattr(resp, "status", 200)
             cd = resp.headers.get("Content-Disposition")
             ctype = resp.headers.get("Content-Type", "")
             etag = resp.headers.get("ETag")
             cr = resp.headers.get("Content-Range")
-            if cr:
-                # 形如: bytes 0-0/123456
-                m = re.match(r"bytes\s+\d+-\d+/(\d+|\*)", cr)
-                if m:
-                    if m.group(1) != "*":
-                        total = int(m.group(1))
-                    accept_ranges = True
-            elif status == 206:
+            if status == 206:
+                m = re.fullmatch(r"bytes\s+0-0/(\d+|\*)", (cr or "").strip(), re.IGNORECASE)
+                if not m:
+                    raise IOError("Range 探测响应无效：缺少精确的 bytes 0-0/总大小")
+                if m.group(1) != "*":
+                    total = int(m.group(1))
+                    if total < 1:
+                        raise IOError("Range 探测返回了无效的文件大小")
                 accept_ranges = True
                 cl = resp.headers.get("Content-Length")
-                if cl:
-                    total = int(cl)
+                if cl is not None and int(cl) != 1:
+                    raise IOError("Range 探测未返回请求的单字节区间")
             else:
                 cl = resp.headers.get("Content-Length")
                 if cl:
                     total = int(cl)
-                accept_ranges = resp.headers.get("Accept-Ranges", "").lower() == "bytes"
         finally:
             resp.close()
-        return total, accept_ranges, etag, cd, ctype
+        return total, accept_ranges, etag, cd, ctype, final_url
 
     def _probe(self):
-        """探测当前下载 URL，并记录 ETag / Content-Type 供后续校验。"""
-        total, accept_ranges, etag, cd, ctype = self._probe_url(self.url)
-        self._etag = etag
-        self._content_type = ctype
+        """探测当前下载 URL，校验完成前不覆盖旧文件基准。"""
+        total, accept_ranges, etag, cd, ctype, final_url = self._probe_url(self.url)
         filename = infer_filename(self.url, cd)
-        return total, accept_ranges, filename, ctype
+        return total, accept_ranges, filename, ctype, etag, final_url
 
     # -------------------- 主流程 --------------------
 
@@ -493,10 +568,20 @@ class DownloadTask:
         self._refresh_strikes = 0
         self._refresh_last_bytes = None
         try:
+            if self.filename:
+                self.final_path = os.path.join(self.output_dir, self.filename)
+                self._restore_resume_identity(self._load_meta())
+            if self._pending_url:
+                candidate, self._pending_url = self._pending_url, None
+                ok, why = self._validate_new_url(candidate)
+                if not ok:
+                    raise IOError("换址校验失败：%s（已保留原地址和分片）" % why)
+                self.url = candidate
+                self.source_url = hf_source_url(candidate) or self.source_url
             # 探测；若链接已过期且配置了续链方式，自动换新地址后重探
             while True:
                 try:
-                    total, accept_ranges, filename, _ctype = self._probe()
+                    total, accept_ranges, filename, ctype, etag, final_url = self._probe()
                     break
                 except urllib.error.HTTPError as e:
                     if is_expiry_http_error(e):
@@ -506,28 +591,31 @@ class DownloadTask:
                             continue
                         return
                     raise
-            prev_total = self.total          # 恢复任务时携带的旧记录大小
-            self.total = total
+            if hf_source_url(self.source_url) and "html" in ctype.lower():
+                self._set_expired("HF 返回了网页而不是文件，请检查来源地址和登录权限；已有分片已保留")
+                return
             if not self.filename:
                 self.filename = filename
+            self.final_path = os.path.join(self.output_dir, self.filename)
             # 全新任务且最终文件已存在时自动重命名，避免覆盖
             meta = self._load_meta()
-            if not meta:
-                self.filename = unique_filename(self.output_dir, self.filename)
-            elif meta.get("etag"):
-                self._etag = meta.get("etag")
-            self.final_path = os.path.join(self.output_dir, self.filename)
-
-            # 续传校验：换过地址后，新地址的文件大小必须与本地记录一致，
-            # 否则可能不是同一个文件；直接拒绝，避免拼出损坏的文件。
             if self._has_parts():
-                recorded = (meta or {}).get("total") or prev_total
-                if recorded and self.total and recorded != self.total:
-                    raise IOError(
-                        "续传校验失败：新地址的文件大小（%s 字节）与本地分片记录"
-                        "（%s 字节）不一致，可能不是同一个文件。已保留分片，"
-                        "请确认下载地址，或取消任务后重新下载。"
-                        % (self.total, recorded))
+                self._restore_resume_identity(meta)
+                if not self.total:
+                    raise IOError("缺少断点文件身份信息，已保留分片；请确认来源后重新下载")
+                ok, why = self._check_identity(total, accept_ranges, etag, ctype)
+                if not ok:
+                    raise IOError("续传校验失败：%s（已保留分片）" % why)
+            else:
+                self.filename = unique_filename(self.output_dir, self.filename)
+            self.final_path = os.path.join(self.output_dir, self.filename)
+            self.total = total
+            self._etag = etag
+            self._content_type = ctype
+            if valid_download_url(final_url) and self.url != final_url:
+                # 保留用户最初给出的入口，不能只留下会过期的跳转结果。
+                self.source_url = self.source_url or self.url
+                self.url = final_url
 
             if accept_ranges and total and total > 0:
                 self._use_range = True
@@ -661,6 +749,8 @@ class DownloadTask:
 
     def _handle_expiry(self):
         """下载源疑似过期：尝试自动续链。返回 True 表示已换新地址、可继续。"""
+        if self._cancel_evt.is_set():
+            raise CancelledError()
         reason = self.error or "原因未知"
         progress = self.downloaded_total()
         if self._refresh_last_bytes is not None and progress <= self._refresh_last_bytes:
@@ -678,17 +768,40 @@ class DownloadTask:
                               "从断点继续（已下载分片均保留）。" % self._refresh_rounds)
             return False
         self._refresh_rounds += 1
-        if self._refresh_hook is None:
+        if not self.source_url and self._refresh_hook is None:
             self._set_expired("下载源已过期或失效（%s）。请更新下载地址后从断点继续"
                               "（已下载分片均保留）。" % reason)
             return False
         self._log("尝试自动获取新的下载地址（第 %d 次）..." % self._refresh_rounds)
         new_url = run_refresh_hook(self._refresh_hook, self.url, self._log)
+        if self._cancel_evt.is_set():
+            raise CancelledError()
+        if not new_url and self.source_url:
+            try:
+                headers = {"User-Agent": DEFAULT_UA, "Range": "bytes=0-0",
+                           "Accept-Encoding": "identity", "Cache-Control": "no-cache"}
+                self._merge_extra_headers(headers)
+                req = urllib.request.Request(self.source_url, headers=headers)
+                with http_open(req, proxy=self.proxy, context=self.context) as resp:
+                    new_url = resp.geturl()
+                if not valid_download_url(new_url):
+                    raise ValueError("原始下载入口返回了无效地址")
+            except Exception as exc:
+                if isinstance(exc, urllib.error.HTTPError):
+                    exc.close()
+                if self._cancel_evt.is_set():
+                    raise CancelledError() from exc
+                self._set_expired("重新访问原始下载入口失败：%s；已保留分片，可手动换址或检查登录权限" % exc)
+                return False
+        if self._cancel_evt.is_set():
+            raise CancelledError()
         if not new_url:
             self._set_expired("自动续链未获取到有效的新地址（%s）。请更新下载地址后"
                               "从断点继续（已下载分片均保留）。" % reason)
             return False
         ok, why = self._validate_new_url(new_url)
+        if self._cancel_evt.is_set():
+            raise CancelledError()
         if not ok:
             self._set_expired("自动续链得到的新地址不可用：%s。请更新下载地址后"
                               "从断点继续（已下载分片均保留）。" % why)
@@ -701,9 +814,15 @@ class DownloadTask:
     def _validate_new_url(self, new_url):
         """校验续链得到的新地址与当前任务是否指向同一文件。返回 (ok, 原因)。"""
         try:
-            total2, accept2, etag2, _cd, _ct = self._probe_url(new_url)
+            total2, accept2, etag2, _cd, ctype, _final_url = self._probe_url(new_url)
         except Exception as e:
             return False, "请求失败（%s）" % e
+        return self._check_identity(total2, accept2, etag2, ctype)
+
+    def _check_identity(self, total2, accept2, etag2, ctype):
+        if ("text/html" in ctype.lower() or "application/xhtml" in ctype.lower()) and \
+                "html" not in (self._content_type or "").lower():
+            return False, "服务器返回了网页而不是文件，请检查登录或下载地址"
         if self.total and total2:
             if total2 != self.total:
                 return False, ("文件大小不一致（原 %d 字节 / 新 %d 字节），"
@@ -817,6 +936,7 @@ class DownloadTask:
         try:
             resp = http_open(req, proxy=self.proxy, context=self.context)
         except urllib.error.HTTPError as e:
+            e.close()
             if e.code == 416:
                 # 区间不可满足：说明该分片实际上已下完或文件已变化
                 if expected is not None and done >= expected:
@@ -825,6 +945,10 @@ class DownloadTask:
             raise
         status = getattr(resp, "status", 200)
         try:
+            etag = resp.headers.get("ETag")
+            if (self._etag and etag and self._etag != etag
+                    and not self._etag.startswith("W/") and not etag.startswith("W/")):
+                raise IOError("文件内容指纹（ETag）已变化，已停止追加分片")
             # 收到 Range 后必须返回精确的 206 区间。此前仅在 done == 0
             # 时检查 200，重试时可能把错误范围的数据追加到已有分片。
             if self._use_range and start is not None and expected is not None:
@@ -846,6 +970,8 @@ class DownloadTask:
                 if int(match.group(2)) > end:
                     raise PartialDownloadError(
                         "分片 %d 响应范围超出请求: %s" % (idx, content_range))
+                if match.group(3) != "*" and int(match.group(3)) != self.total:
+                    raise PartialDownloadError("文件总大小已变化，已停止追加分片")
             mode = "ab" if done > 0 else "wb"
             with open(part_path, mode) as f:
                 while True:

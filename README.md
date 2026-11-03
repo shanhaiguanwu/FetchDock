@@ -63,7 +63,7 @@ python gui.py
 ```powershell
 npm ci                     # 仅开发测试需要，固定 jsdom 开发依赖
 npm test                   # 浏览器逻辑、集成 DOM 与选择项固件
-python -m unittest -v test_transfer test_cloud_request test_media
+python -m unittest -v test_transfer test_cloud_request test_media test_refresh
 python smoke_test.py       # 完整本地下载/队列/续链/代理冒烟
 python segment_test.py
 python tools/build_cloud.py --check
@@ -114,7 +114,11 @@ FetchDock/
 - 不上传 .native-host、node_modules、缓存、下载文件和本机账号设置；.native-host 在每台机器上注册时生成。
 - API 会话令牌只在页面内存中缓存；扩展仅持久化非敏感外观设置。浏览器原有 Cookie 仍由浏览器保存。
 - 本次不加入长期自动更新。更新源码后，在扩展管理页重新加载并刷新网盘页面。
-- 临时链接过期时保留已有分片，按桌面提示换址；再次推送会新增任务，不会自动更新旧任务。
+- HF 自动续链：添加 `https://huggingface.co/用户/仓库/resolve/版本/文件路径` 或对应 `blob` 文件页地址即可；也支持 datasets/spaces 文件地址。程序保留原版本和路径，签名地址过期后自动重新取链并沿用原任务、分片，重启后仍可恢复，无需配置续链命令。
+- 普通下载入口自动续链：给出的下载链接若通过 HTTP 跳转到临时地址，程序会保存最初入口。临时地址过期后重新访问最初链接，校验服务器返回的新地址，并从已有分片继续；入口也保存在任务和断点元数据中。新地址必须实际响应正确的 Range 区间，仅声明 `Accept-Ranges` 不会被当作可续传。
+- 已配置的续链命令优先使用；未返回有效地址时再尝试原始入口。只有临时直链、缺少原始入口记录的旧任务无法反推出来源，可在“更换下载地址”中补充最初的入口，验证通过后继续下载并保存该入口。
+- 只有临时 CDN 地址且没有 HF 来源记录时，不按文件名猜测仓库。未知来源或续链失败会保留已有分片，按桌面提示换址，或暂停后使用“更换下载地址”；点击继续后在后台校验大小、可比较的强 ETag 和 Range 能力，失败时保留原地址与分片。再次从扩展推送仍会新增任务，不会自动更新旧任务。
+- HF 私有／受限文件仍需有效权限与请求头；自动续链不会重新登录。未提供可比较内容指纹的站点仅能做大小、Range 等校验，手动换址须确认确为同一文件；不同内容不能混用旧分片。
 - 本项目为本机工具，不是远程多用户下载服务器。
 
 ## 来源与许可
