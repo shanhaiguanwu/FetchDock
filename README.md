@@ -1,10 +1,10 @@
 # FetchDock
 
-Windows 安装包与便携版见 [GitHub Releases](https://github.com/shanhaiguanwu/Codex_workspace/releases/tag/FetchDock-v2.0.1)。安装包已包含 Python、tkinter 与视频工具；浏览器扩展的安装包版注册步骤见 [release/INSTALL.md](release/INSTALL.md)。源码运行方式如下。
+[返回项目目录](../README.md)
 
 本机多线程下载器与网盘浏览器助手。扩展已整合 LinkSwift 的网盘适配：在网页勾选文件后点击推送，即可启动桌面下载器、获取直链并添加任务，**无需篡改猴或脚本猫**。
 
-版本：**2.0.2**。运行方式：Windows 桌面程序 + Edge/Chrome 扩展；本地桥接仅监听 127.0.0.1。
+公开版本 **2.0.2** 支持 Windows x64 与 Edge/Chrome，本地桥接仅监听 `127.0.0.1`。
 
 ## 功能
 
@@ -17,7 +17,15 @@ Windows 安装包与便携版见 [GitHub Releases](https://github.com/shanhaigua
 
 九个平台的选中文件读取已通过 Vue/React DOM 固件验证，百度的完整取链与推送链路已通过模拟 API 验证。真实账号、平台当前接口及风控行为尚未逐一实测；这不等于九个平台均已通过在线验收。
 
-## 首次部署
+## 下载安装
+
+- **普通安装版**：下载 EXE，或解压安装 ZIP 后运行其中的 EXE。默认按当前用户安装，从开始菜单启动。
+- **便携版**：完整解压便携 ZIP，直接运行 `FetchDock.exe`。两个版本都把设置和未完成任务保存在 `%APPDATA%\tdm_downloader`。
+- **浏览器扩展**：桌面包已包含 `browser_ext`。也可使用独立扩展 ZIP。两种方式都要在浏览器手动加载扩展，并按桌面程序所在路径注册启动器。
+
+[公开下载与校验](https://github.com/shanhaiguanwu/shanhaiguanwu.github.io/releases/tag/FetchDock-v2.0.2) · [安装及扩展接入](release/INSTALL.md) · [Windows 打包](release/BUILD.md) · [2.0.2 更新记录](release/RELEASE-2.0.2.md) · [2.0.2 验证记录](release/VERIFICATION-2.0.2.md)
+
+## 从源码运行
 
 1. 安装带 tkinter 的 **Python 3.10 或更高版本**。基础 HTTP 下载与网盘 API 适配只使用 Python 标准库。
 2. 双击本目录的 **run.bat** 启动桌面程序。命令行也可运行：
@@ -113,7 +121,7 @@ FetchDock/
 - 未完成任务保存在 `%APPDATA%/tdm_downloader/tasks.json`；断点元数据也可能保存原始 URL。它们未加密，请勿原样分享或提交仓库。
 - 不上传 .native-host、node_modules、缓存、下载文件和本机账号设置；.native-host 在每台机器上注册时生成。
 - API 会话令牌只在页面内存中缓存；扩展仅持久化非敏感外观设置。浏览器原有 Cookie 仍由浏览器保存。
-- 本次不加入长期自动更新。更新源码后，在扩展管理页重新加载并刷新网盘页面。
+- 公开 2.0.2 使用手动更新。更新桌面程序或扩展后，在扩展管理页重新加载扩展，再刷新原网页。
 - HF 自动续链：添加 `https://huggingface.co/用户/仓库/resolve/版本/文件路径` 或对应 `blob` 文件页地址即可；也支持 datasets/spaces 文件地址。程序保留原版本和路径，签名地址过期后自动重新取链并沿用原任务、分片，重启后仍可恢复，无需配置续链命令。
 - 普通下载入口自动续链：给出的下载链接若通过 HTTP 跳转到临时地址，程序会保存最初入口。临时地址过期后重新访问最初链接，校验服务器返回的新地址，并从已有分片继续；入口也保存在任务和断点元数据中。新地址必须实际响应正确的 Range 区间，仅声明 `Accept-Ranges` 不会被当作可续传。
 - 已配置的续链命令优先使用；未返回有效地址时再尝试原始入口。只有临时直链、缺少原始入口记录的旧任务无法反推出来源，可在“更换下载地址”中补充最初的入口，验证通过后继续下载并保存该入口。
