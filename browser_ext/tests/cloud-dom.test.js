@@ -12,7 +12,7 @@ async function until(check, message) {
   throw new Error(message);
 }
 
-test("packaged adapter injects its UI, resolves a real Vue selection and pushes without a userscript manager", async () => {
+test("packaged adapter pushes the Vue selection through the toolbar and browser menu", async () => {
   const errors = [], calls = [], submitted = [];
   const vc = new VirtualConsole();
   vc.on("jsdomError", error => { if (error.type === "unhandled exception") errors.push(error.message); });
@@ -26,8 +26,10 @@ test("packaged adapter injects its UI, resolves a real Vue selection and pushes 
   w.scrollTo = () => {};
   const files = [{ fs_id: 123, isdir: 0, server_filename: "fixture.bin", size: 7 }];
   w.document.querySelector(".wp-s-core-pan").__vue__ = { selectedList: files };
-  let starts = 0;
+  let starts = 0, onMessage, toolbarClick = false;
   w.chrome = { runtime: {
+    id: "test",
+    onMessage: { addListener(handler) { onMessage = handler; } },
     sendMessage(msg, callback) {
       if (msg.op === "init") callback({ ok: true, values: {} });
       else if (msg.op === "ensure") { starts++; callback({ ok: true, port: 16788 }); }
@@ -59,8 +61,17 @@ test("packaged adapter injects its UI, resolves a real Vue selection and pushes 
   // jsdom has no physical input source; emulate only the content bridge's trusted-click boundary.
   const add = w.document.addEventListener.bind(w.document);
   w.document.addEventListener = (type, handler, options) => add(type,
-    type === "click" && options === true ? e => handler({ isTrusted: true, target: e.target }) : handler, options);
-  w.postMessage = (data, origin) => queueMicrotask(() => w.dispatchEvent(new w.MessageEvent("message", { data, origin, source: w })));
+    type === "click" && options === true ? e => handler({ isTrusted: toolbarClick, target: e.target }) : handler, options);
+  const replies = new Map();
+  w.postMessage = (data, origin) => queueMicrotask(() => {
+    if (data.channel === "TDM_CLOUD_RESULT") replies.set(data.id, data.result);
+    w.dispatchEvent(new w.MessageEvent("message", { data, origin, source: w }));
+  });
+  const menu = (url, senderId = "test") => {
+    let reply;
+    onMessage({ type: "pushCloudSelection", pageUrl: url }, { id: senderId }, result => { reply = result; });
+    return reply;
+  };
   try {
     w.eval(read("shared.js")); w.eval(read("cloud-content.js"));
     w.document.addEventListener = add;
@@ -69,7 +80,16 @@ test("packaged adapter injects its UI, resolves a real Vue selection and pushes 
     assert.equal(w.GM_xmlhttpRequest, undefined);
     assert.equal(w.GM_getValue, undefined);
     assert.equal(w.document.querySelector('[data-mode="api"]'), null);
-    w.document.querySelector('[data-mode="tdm"]').dispatchEvent(new w.MouseEvent("click", { bubbles: true }));
+    assert.equal(menu(w.location.href + "#another-folder").ok, false);
+    assert.equal(menu(w.location.href, "unrelated"), undefined);
+    w.postMessage({ channel: "TDM_CLOUD", op: "ensure", id: "untrusted" }, w.location.origin);
+    await until(() => replies.has("untrusted"), "unauthorized push received no response");
+    assert.equal(replies.get("untrusted").ok, false);
+    assert.equal(starts, 0);
+
+    toolbarClick = true;
+    w.document.querySelector('[data-mode="tdm"]').click();
+    toolbarClick = false;
     await until(() => submitted.length, "cloud selection was not submitted: " + errors.join(";"));
     assert.equal(starts, 1);
     assert.equal(submitted[0].filename, "fixture.bin");
@@ -77,6 +97,14 @@ test("packaged adapter injects its UI, resolves a real Vue selection and pushes 
     assert.equal(submitted[0].kind, "http");
     assert.ok(submitted[0].headers["User-Agent"]);
     assert.ok(calls.some(x => x.url.includes("filemetas")));
+
+    files.splice(0, 1,
+      { fs_id: 124, isdir: 0, server_filename: "menu-one.bin", size: 11 },
+      { fs_id: 125, isdir: 0, server_filename: "menu-two.bin", size: 12 });
+    assert.equal(menu(w.location.href).ok, true);
+    await until(() => submitted.length === 3, "browser menu selection was not submitted: " + errors.join(";"));
+    assert.equal(starts, 2);
+    assert.deepEqual(submitted.slice(1).map(file => file.filename), ["menu-one.bin", "menu-two.bin"]);
     assert.deepEqual(errors, []);
   } finally { w.close(); }
 });

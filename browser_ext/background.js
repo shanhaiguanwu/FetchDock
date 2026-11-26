@@ -5,7 +5,7 @@
  * - 网络嗅探：记录页面加载中出现的媒体/文件请求（mp4 / m3u8 / mpd / zip / pdf 等）
  * - 与下载器通信：本地桥接服务（127.0.0.1 的 16788-16797 端口）
  */
-importScripts("shared.js", "tdm-client.js", "cloud-background.js");
+importScripts("shared.js", "tdm-client.js", "cloud-background.js", "auto-update.js");
 
 const S = self.TDMShared;
 const BRIDGE_PORTS = [16788, 16789, 16790, 16791, 16792, 16793, 16794,
@@ -15,7 +15,10 @@ const BRIDGE_PORTS = [16788, 16789, 16790, 16791, 16792, 16793, 16794,
 // 与下载器（本地桥接服务）通信
 // ===========================================================================
 
-const transport = self.TDMClient.create(async (url, options) => {
+let activeBridgeRequests = 0;
+let activeCaptures = 0;
+async function requestBridge(url, options) {
+  activeBridgeRequests++;
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), options.timeout);
   try {
@@ -26,8 +29,9 @@ const transport = self.TDMClient.create(async (url, options) => {
     });
     if (!response.ok) throw new Error("下载器返回异常");
     return await response.json();
-  } finally { clearTimeout(timer); }
-}, async () => {
+  } finally { clearTimeout(timer); activeBridgeRequests--; }
+}
+const transport = self.TDMClient.create(requestBridge, async () => {
   const settings = await chrome.storage.sync.get({ tdm_auto_start: true });
   if (!settings.tdm_auto_start) throw new Error("下载器未启动，请打开下载器或在扩展设置中开启自动启动。");
   return new Promise((resolve, reject) => {
@@ -40,6 +44,113 @@ const transport = self.TDMClient.create(async (url, options) => {
 });
 async function findBridgePort() { return transport.find(); }
 self.TDMCloud.attach(chrome, S, transport);
+self.TDMAutoUpdate.attach(chrome, async () => {
+  const port = await findBridgePort();
+  return port ? requestBridge("http://127.0.0.1:" + port + "/ping", { timeout: 1000 }) : null;
+}, () => activeBridgeRequests > 0 || activeCaptures > 0);
+
+// Match the download to an observed GET from its original URL through the response.
+// DownloadItem itself does not expose the method, including POSTs followed by redirects.
+const captureRequests = new Map();
+const captureResponses = new Map();
+const captureTypes = new Set(["archive", "model", "video", "audio", "doc", "image"]);
+let captureEvents;
+
+function rememberCapture(map, key, value) {
+  map.delete(key);
+  map.set(key, value);
+  if (map.size > 256) map.delete(map.keys().next().value);
+}
+
+function recordCaptureRequest(details) {
+  const first = captureRequests.get(details.requestId);
+  rememberCapture(captureRequests, details.requestId, {
+    url: first ? first.url : details.url,
+    get: (!first || first.get) && details.method === "GET",
+  });
+}
+
+function recordCaptureResponse(details, headers) {
+  const request = captureRequests.get(details.requestId);
+  if (!request || details.statusCode !== 200) return;
+  captureRequests.delete(details.requestId);
+  const key = JSON.stringify([request.url, details.url]);
+  const previous = captureResponses.get(key);
+  const encoding = headers["content-encoding"];
+  const type = (headers["content-type"] || "").split(";", 1)[0].trim().toLowerCase();
+  const size = Number(headers["content-length"]);
+  const now = Date.now();
+  // When concurrent requests share a URL, leave any ambiguous result with the browser.
+  rememberCapture(captureResponses, key, {
+    time: now, type, size, allowed: request.get && /^\d+$/.test(headers["content-length"] || "") &&
+      Number.isSafeInteger(size) && size > 0 && !!type &&
+      (!encoding || encoding.toLowerCase() === "identity") &&
+      (!previous || now - previous.time > 10000 || previous.allowed && previous.size === size && previous.type === type),
+  });
+}
+
+function onCaptureFilename(item, suggest) {
+  const name = (item.filename || "").split(/[\\/]/).pop();
+  const finalUrl = item.finalUrl || item.url;
+  const response = captureResponses.get(JSON.stringify([item.url, finalUrl]));
+  const mixed = (item.referrer || "").startsWith("https:") || item.url.startsWith("https:");
+  if (item.incognito || item.byExtensionId || item.paused || item.danger !== "safe" ||
+      item.state !== "in_progress" || !/^https?:\/\//i.test(item.url) ||
+      !/^https?:\/\//i.test(finalUrl) || (mixed && finalUrl.startsWith("http:")) ||
+      !name || !captureTypes.has(S.classify(encodeURIComponent(name))) || /\.(iso|cab)$/i.test(name) ||
+      !response || !response.allowed || Date.now() - response.time > 10000) {
+    suggest();
+    return false;
+  }
+
+  // Chromium releases the filename decision after 15 seconds.
+  const deadline = Date.now() + 14000;
+  activeCaptures++;
+  (async () => {
+    try {
+      const port = await transport.ensure();
+      const base = "http://127.0.0.1:" + port;
+      const status = await requestBridge(base + "/ping", { timeout: 1000 });
+      if (status.download_capture !== true) return;
+      const [current] = await chrome.downloads.search({ id: item.id });
+      if (!current || current.state !== "in_progress" || current.paused || current.danger !== "safe" ||
+          Date.now() + 7000 > deadline || !captureEvents) return;
+      const result = await requestBridge(base + "/add", {
+        method: "POST", timeout: 7000, body: JSON.stringify({
+          source: "browser-auto-capture", expected_size: response.size, expected_mime: response.type,
+          items: [{ url: item.url, filename: name, kind: "http" }],
+        }),
+      });
+      if (result.ok === true && result.added === 1 && result.results?.[0]?.ok === true) {
+        const [latest] = await chrome.downloads.search({ id: item.id });
+        if (!latest || latest.state !== "in_progress" || latest.danger !== "safe") return;
+        await chrome.downloads.cancel(item.id);
+        notify("FetchDock 已接管：" + name);
+      }
+    } catch (_) {
+      // A failed or uncertain handoff leaves the browser's download running.
+    } finally {
+      activeCaptures--;
+      suggest();
+    }
+  })();
+  return true;
+}
+
+function registerCapture() {
+  const event = chrome.downloads?.onDeterminingFilename;
+  if (event && !event.hasListener(onCaptureFilename)) event.addListener(onCaptureFilename);
+  captureEvents = event;
+}
+registerCapture();
+chrome.permissions?.onAdded.addListener(registerCapture);
+chrome.permissions?.onRemoved.addListener(permissions => {
+  if (!permissions.permissions?.includes("downloads")) return;
+  captureEvents?.removeListener(onCaptureFilename);
+  captureEvents = undefined;
+  captureRequests.clear();
+  captureResponses.clear();
+});
 
 /** 读取选项：是否附带 Cookie（默认开）。 */
 async function getSendCookies() {
@@ -184,6 +295,14 @@ function setupMenus() {
       id: "tdm-dl-selection", parentId: "tdm-root",
       title: "下载选中文本中的链接", contexts: ["selection"],
     });
+    const cloudScript = chrome.runtime.getManifest().content_scripts.find(
+      (script) => script.js.includes("cloud-content.js")
+    );
+    chrome.contextMenus.create({
+      id: "tdm-push-cloud", parentId: "tdm-root",
+      title: "推送选中的网盘文件", contexts: ["all"],
+      documentUrlPatterns: cloudScript.matches.filter((pattern) => pattern !== "*://openapi.baidu.com/*"),
+    });
     chrome.contextMenus.create({
       id: "tdm-sep", parentId: "tdm-root", type: "separator",
       contexts: ["all"],
@@ -211,6 +330,13 @@ async function handleMenuClick(info, tab) {
     case "tdm-grab":
       openResourcesPage(tab);
       return;
+    case "tdm-push-cloud": {
+      if (!Number.isInteger(tab?.id) || info.frameId > 0 || !S.isLinkSwiftPage(pageUrl)) return;
+      const reply = await chrome.tabs.sendMessage(tab.id,
+        { type: "pushCloudSelection", pageUrl }, { frameId: 0 }).catch(() => null);
+      if (!reply?.ok) notify(reply?.error || "请刷新网盘页面后再试。", true);
+      return;
+    }
     case "tdm-dl-link":
       if (!info.linkUrl) {
         notify("没有识别到链接地址", true);
@@ -342,19 +468,21 @@ async function flushTab(tabId) {
 
 chrome.webRequest.onBeforeRequest.addListener(
   (d) => {
+    if (captureEvents) recordCaptureRequest(d);
     if (d.tabId < 0) return;
-    maybeRecord(d.tabId, d.url, null);
+    if (d.type !== "main_frame" && d.type !== "sub_frame") maybeRecord(d.tabId, d.url, null);
   },
-  { urls: ["<all_urls>"], types: ["media", "xmlhttprequest", "other"] }
+  { urls: ["http://*/*", "https://*/*"], types: ["main_frame", "sub_frame", "media", "xmlhttprequest", "other"] }
 );
 
 chrome.webRequest.onHeadersReceived.addListener(
   (d) => {
-    if (d.tabId < 0) return;
     const h = {};
     for (const hd of d.responseHeaders || []) {
       h[(hd.name || "").toLowerCase()] = hd.value || "";
     }
+    if (captureEvents) recordCaptureResponse(d, h);
+    if (d.tabId < 0 || d.type === "main_frame" || d.type === "sub_frame") return;
     let size = 0;
     const cl = parseInt(h["content-length"] || "0", 10);
     if (cl > 0) size = cl;
@@ -364,7 +492,7 @@ chrome.webRequest.onHeadersReceived.addListener(
       size: size,
     });
   },
-  { urls: ["<all_urls>"], types: ["media", "xmlhttprequest", "other"] },
+  { urls: ["http://*/*", "https://*/*"], types: ["main_frame", "sub_frame", "media", "xmlhttprequest", "other"] },
   ["responseHeaders"]
 );
 

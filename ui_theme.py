@@ -1,150 +1,215 @@
-"""Hallmark · v2.0.0 · theme: pure black by request · scope: app
-Pre-emit critique: P4 H5 E4 S4 R5 V4; task controls belong beside the progress.
-Native Tk theme: role tokens replace CSS variables; no web fonts or animation.
-"""
+"""FetchDock's two-color Tk theme. Widget behavior stays in ttk."""
 
 import os
-from tkinter import ttk
+from tkinter import PhotoImage, simpledialog, ttk
 
 
-COLORS = {
-    "paper": "#000000",
-    "surface": "#000000",
-    "panel": "#000000",
-    "ink": "#FFFFFF",
-    "secondary": "#BDBDBD",
-    "muted": "#A0A0A0",
-    "rule": "#303030",
-    "input_rule": "#808080",
-    "hover": "#181818",
-    "selected": "#282828",
-    "dark": "#000000",
-    "dark_hover": "#181818",
-    "dark_rule": "#404040",
-    "inverse": "#FFFFFF",
-    "inverse_muted": "#BDBDBD",
-    "disabled": "#777777",
+PALETTES = {
+    "dark": ("#242424", "#FFFFF0"),
+    "light": ("#FFFFF0", "#242424"),
 }
+THEME_LABELS = {"dark": "浅黑", "light": "象牙白"}
 
 FONTS = {
     "body": ("Microsoft YaHei UI", 10),
     "small": ("Microsoft YaHei UI", 9),
-    "heading": ("Microsoft YaHei UI", 18, "bold"),
+    "brand": ("Segoe UI", 22, "bold"),
+    "heading": ("Microsoft YaHei UI", 17, "bold"),
     "section": ("Microsoft YaHei UI", 12, "bold"),
-    "title": ("Microsoft YaHei UI", 15, "bold"),
-    "figure": ("Microsoft YaHei UI", 30),
+    "figure": ("Segoe UI", 28, "bold"),
 }
 
 
-def apply_theme(root):
-    """Use clam so Windows does not replace our controls with system colours."""
-    c = COLORS
-    root.configure(background=c["paper"])
-    if os.name == "nt":
-        root.after_idle(lambda: _dark_titlebar(root))
-    root.option_add("*selectBackground", c["ink"])
-    root.option_add("*selectForeground", c["paper"])
+def apply_theme(root, mode):
+    background, foreground = PALETTES[mode]
     style = ttk.Style(root)
-    style.theme_use("clam")
-    style.configure(".", font=FONTS["body"], background=c["paper"],
-                    foreground=c["ink"], bordercolor=c["rule"],
-                    lightcolor=c["paper"], darkcolor=c["paper"], arrowcolor=c["ink"])
-    for name, bg in (("TFrame", "paper"), ("Surface.TFrame", "surface"),
-                     ("Panel.TFrame", "panel"), ("Dark.TFrame", "dark")):
-        style.configure(name, background=c[bg])
-    style.configure("TLabel", background=c["paper"], foreground=c["ink"])
-    for prefix, bg, fg in (("Muted", "paper", "muted"),
-                           ("Panel", "panel", "ink"),
-                           ("PanelMuted", "panel", "muted"),
-                           ("Dark", "dark", "inverse"),
-                           ("DarkMuted", "dark", "inverse_muted")):
-        style.configure(prefix + ".TLabel", background=c[bg], foreground=c[fg])
-    for name, font, bg, fg in (
-        ("Heading", "heading", "paper", "ink"),
-        ("Section", "section", "paper", "ink"),
-        ("PanelTitle", "title", "panel", "ink"),
-        ("DetailTitle", "section", "dark", "inverse"),
-        ("Figure", "figure", "dark", "inverse"),
-    ):
-        style.configure(name + ".TLabel", font=FONTS[font],
-                        background=c[bg], foreground=c[fg])
-    style.configure("TSeparator", background=c["rule"])
-    style.configure("TButton", padding=(12, 8), background=c["surface"],
-                    foreground=c["ink"], borderwidth=1, relief="flat",
-                    focusthickness=2, focuscolor=c["ink"], anchor="center")
-    style.map("TButton", background=[("disabled", c["panel"]),
-                                    ("pressed", c["selected"]),
-                                    ("active", c["hover"])],
-              foreground=[("disabled", c["muted"])],
-              bordercolor=[("focus", c["ink"])])
-    style.configure("Primary.TButton", background=c["paper"],
-                    foreground=c["ink"], bordercolor=c["ink"],
-                    lightcolor=c["ink"], darkcolor=c["ink"],
-                    focuscolor=c["ink"], padding=(16, 10))
-    style.map("Primary.TButton", background=[("disabled", c["paper"]),
-                                            ("pressed", c["selected"]),
-                                            ("active", c["hover"])],
-              foreground=[("disabled", c["disabled"])])
-    style.configure("Quiet.TButton", background=c["paper"], borderwidth=0)
-    style.configure("Panel.TButton", background=c["panel"], borderwidth=0)
-    style.configure("Dark.TButton", background=c["dark"],
-                    foreground=c["inverse"], bordercolor=c["dark_rule"],
-                    lightcolor=c["dark"], darkcolor=c["dark"],
-                    focuscolor=c["inverse"])
-    style.map("Dark.TButton", background=[("disabled", c["dark"]),
-                                         ("pressed", c["selected"]),
-                                         ("active", c["dark_hover"])],
-              foreground=[("disabled", c["disabled"])],
-              bordercolor=[("focus", c["inverse"]),
-                           ("disabled", c["dark_hover"])])
-    for name in ("TEntry", "TSpinbox"):
-        style.configure(name, padding=(9, 8), fieldbackground=c["surface"],
-                        foreground=c["ink"], insertcolor=c["ink"],
-                        bordercolor=c["input_rule"], lightcolor=c["surface"],
-                        darkcolor=c["surface"], arrowsize=14)
-        style.map(name, bordercolor=[("focus", c["ink"])],
-                  lightcolor=[("focus", c["ink"])],
-                  darkcolor=[("focus", c["ink"])])
-    style.configure("TCheckbutton", background=c["panel"],
-                    indicatorbackground=c["paper"], indicatorforeground=c["ink"],
-                    focuscolor=c["ink"], padding=(0, 6))
-    style.map("TCheckbutton", background=[("active", c["panel"])],
-              indicatorbackground=[("selected", c["ink"])],
-              indicatorforeground=[("selected", c["paper"])])
-    style.configure("Treeview", background=c["surface"],
-                    fieldbackground=c["surface"], foreground=c["ink"],
-                    rowheight=48, borderwidth=1, relief="flat")
-    style.map("Treeview", background=[("selected", c["selected"])],
-              foreground=[("selected", c["ink"])],
-              bordercolor=[("focus", c["ink"])])
-    style.configure("Treeview.Heading", background=c["panel"],
-                    foreground=c["muted"], font=FONTS["small"],
-                    padding=(12, 12), relief="flat", borderwidth=0)
-    style.map("Treeview.Heading", background=[("active", c["panel"])])
-    style.configure("Horizontal.TProgressbar", background=c["inverse"],
-                    troughcolor=c["dark_rule"], borderwidth=0,
-                    lightcolor=c["inverse"], darkcolor=c["inverse"],
-                    bordercolor=c["dark_rule"], arrowsize=4, thickness=4)
-    style.configure("TScrollbar", background=c["input_rule"],
-                    troughcolor=c["paper"], borderwidth=0, arrowsize=8,
-                    lightcolor=c["input_rule"], darkcolor=c["input_rule"])
-    style.map("TScrollbar", background=[("pressed", c["ink"]),
-                                        ("focus", c["ink"]),
-                                        ("active", c["muted"])])
-    for orient in ("Vertical", "Horizontal"):
-        style.layout(orient + ".TScrollbar", [
-            (orient + ".Scrollbar.trough", {"sticky": "nswe", "children": [
-                (orient + ".Scrollbar.thumb", {"expand": "1", "sticky": "nswe"})]})])
+    name = "fetchdock-" + mode
+    if name not in style.theme_names():
+        style.theme_create(name, parent="clam")
+        style.theme_use(name)
+        _configure_theme(style, root, background, foreground)
+    else:
+        style.theme_use(name)
+    root.configure(background=background)
+    root.option_add("*selectBackground", foreground)
+    root.option_add("*selectForeground", background)
+    if os.name == "nt":
+        root.after_idle(lambda: _titlebar(root, mode))
     return style
 
 
-def _dark_titlebar(root):
-    """Let supported Windows versions draw the native title bar in dark mode."""
+def _rounded_image(root, width, height, radius, background, fill, border, stroke=1):
+    """Draw a two-color, stretchable shape without antialiasing or image libraries."""
+    def inside(x, y, inset):
+        if not (inset <= x < width - inset and inset <= y < height - inset):
+            return False
+        dx = max(radius - x - .5, x + .5 - (width - radius), 0)
+        dy = max(radius - y - .5, y + .5 - (height - radius), 0)
+        return dx * dx + dy * dy <= (radius - inset) ** 2
+
+    pixels = [
+        [fill if inside(x, y, stroke) else border if inside(x, y, 0) else background
+         for x in range(width)]
+        for y in range(height)
+    ]
+    image = PhotoImage(master=root, width=width, height=height)
+    image.put(" ".join("{" + " ".join(row) + "}" for row in pixels))
+    return image
+
+
+def _configure_theme(style, root, bg, fg):
+    images = root.__dict__.setdefault("_theme_images", [])
+    scale = max(1.0, root.winfo_fpixels("1i") / 96)
+    radius = round(9 * scale)
+
+    def shape(radius, fill, border, stroke=1, size=None):
+        # Tk tiles the middle of each image. Wider tiles avoid per-pixel redraws.
+        width, height = size or (2 * radius + 25, 2 * radius + 25)
+        image = _rounded_image(root, width, height, radius, bg, fill, border, stroke)
+        images.append(image)
+        return image
+
+    outline = shape(radius, bg, fg)
+    focus = shape(radius, bg, fg, 2)
+    filled = shape(radius, fg, fg)
+    bare = shape(radius, bg, bg)
+    inset = shape(radius, fg, bg, 2)
+
+    def element(name, image, *states, border=radius, padding=2, width=None, height=None):
+        style.element_create(name, "image", image, *states, border=border,
+                             padding=padding, sticky="nsew",
+                             width=2 * border + 1 if width is None else width,
+                             height=2 * border + 1 if height is None else height)
+
+    element("Button.border", outline, ("disabled", bare), ("pressed", filled),
+            ("active", filled), ("focus", focus))
+    element("Primary.Button.border", filled, ("disabled", bare), ("pressed", outline),
+            ("focus", inset), ("active", inset))
+    element("Entry.field", outline, ("focus", focus))
+    element("Spinbox.field", outline, ("focus", focus), padding=(2, 2, 5, 2))
+    panel_radius = round(14 * scale)
+    element("Card.border", shape(panel_radius, bg, fg), border=panel_radius)
+    style.layout("Card.TFrame", [("Card.border", {"sticky": "nsew"})])
+
+    for prefix in ("", "Primary."):
+        style.layout(prefix + "TButton", [
+            (prefix + "Button.border", {"sticky": "nsew", "children": [
+                ("Button.padding", {"sticky": "nsew", "children": [
+                    ("Button.label", {"sticky": "nsew"})]})]})])
+
+    style.configure(".", font=FONTS["body"], background=bg, foreground=fg,
+                    bordercolor=bg, lightcolor=bg, darkcolor=bg, arrowcolor=fg,
+                    focuscolor=fg, selectbackground=fg, selectforeground=bg,
+                    insertcolor=fg, troughcolor=bg)
+
+    for name, font in (("Brand", "brand"), ("Heading", "heading"),
+                       ("Section", "section"), ("Figure", "figure"), ("Small", "small")):
+        style.configure(name + ".TLabel", font=FONTS[font])
+    style.configure("TSeparator", background=fg)
+    style.configure("TButton", padding=(12, 6), anchor="center")
+    style.map("TButton", foreground=[("disabled", fg), ("pressed", bg), ("active", bg)])
+    style.configure("Primary.TButton", padding=(14, 8), foreground=bg)
+    style.map("Primary.TButton", foreground=[("disabled", fg), ("pressed", fg), ("!disabled", bg)])
+    style.configure("Quiet.TButton", padding=(10, 5))
+
+    for name in ("TEntry", "TSpinbox"):
+        style.configure(name, padding=(8, 6), fieldbackground=bg, arrowsize=13,
+                        insertcolor=fg, selectbackground=fg, selectforeground=bg)
+        style.map(name, fieldbackground=[("readonly", bg), ("disabled", bg)],
+                  foreground=[("disabled", fg)], background=[("active", bg), ("pressed", bg)],
+                  arrowcolor=[("active", fg), ("pressed", fg)])
+
+    check_size = round(15 * scale)
+    unchecked = shape(4, bg, fg, size=(check_size, check_size))
+    checked = shape(4, fg, fg, size=(check_size, check_size))
+    start, bend, end = round(check_size * .22), round(check_size * .43), round(check_size * .77)
+    for x in range(start, end + 1):
+        y = round(check_size * .63) - abs(x - bend)
+        checked.put(bg, to=(x, y, x + 1, y + 2))
+    style.element_create("Checkbutton.indicator", "image", unchecked, ("selected", checked),
+                         padding=(0, 0, 7, 0))
+    style.configure("TCheckbutton", padding=(0, 5), focusthickness=1)
+    style.map("TCheckbutton", background=[("active", bg)])
+
+    style.configure("Treeview", fieldbackground=bg, rowheight=round(40 * scale),
+                    borderwidth=0, relief="flat")
+    style.map("Treeview", background=[("selected", fg)], foreground=[("selected", bg)])
+    style.configure("Treeview.Heading", background=fg, foreground=bg, font=FONTS["small"],
+                    padding=(10, 9), relief="flat", borderwidth=0)
+    style.map("Treeview.Heading", background=[("active", fg), ("pressed", fg)])
+
+    track = shape(4, bg, fg)
+    fill = shape(3, fg, fg)
+    element("Horizontal.Progressbar.trough", track, border=4, padding=2)
+    element("Horizontal.Progressbar.pbar", fill, border=3, padding=0, width=0, height=5)
+    for orient in ("Vertical", "Horizontal"):
+        prefix = orient + ".Scrollbar."
+        vertical = orient == "Vertical"
+        size = (9, 41) if vertical else (41, 9)
+        element(prefix + "thumb", shape(4, fg, fg, size=size),
+                ("disabled", shape(4, bg, bg, size=size)),
+                ("active", shape(4, bg, fg, size=size)), border=4, padding=0,
+                width=9 if vertical else 17, height=17 if vertical else 9)
+        style.layout(orient + ".TScrollbar", [
+            (prefix + "trough", {"sticky": "nsew", "children": [
+                (prefix + "thumb", {"expand": 1, "sticky": "nsew"})]})])
+
+
+class Scrollbar(ttk.Scrollbar):
+    def set(self, first, last):
+        scrollable = float(first) > 0 or float(last) < 1
+        if scrollable == self.instate(["disabled"]):
+            self.state(["!disabled" if scrollable else "disabled"])
+        super().set(first, last)
+
+
+class TextPrompt(simpledialog.Dialog):
+    def __init__(self, title, prompt, *, parent, initialvalue="", show=""):
+        self.prompt = prompt
+        self.initialvalue = initialvalue
+        self.show = show
+        super().__init__(parent, title)
+
+    def body(self, master):
+        bg, _ = PALETTES[self.parent.theme_mode]
+        self.configure(background=bg)
+        master.configure(background=bg)
+        if os.name == "nt":
+            self.after_idle(lambda: _titlebar(self, self.parent.theme_mode))
+        frame = ttk.Frame(master, padding=(15, 12, 15, 0))
+        frame.pack(fill="both", expand=True)
+        ttk.Label(frame, text=self.prompt, wraplength=480, justify="left").pack(anchor="w")
+        self.entry = ttk.Entry(frame, width=54, show=self.show)
+        self.entry.pack(fill="x", pady=(10, 0))
+        self.entry.insert(0, self.initialvalue)
+        self.entry.selection_range(0, "end")
+        return self.entry
+
+    def buttonbox(self):
+        box = ttk.Frame(self, padding=(20, 6, 20, 16))
+        box.pack(fill="x")
+        ttk.Button(box, text="确定", style="Primary.TButton", command=self.ok).pack(side="right")
+        ttk.Button(box, text="取消", command=self.cancel).pack(side="right", padx=(0, 8))
+        self.bind("<Return>", self.ok)
+        self.bind("<Escape>", self.cancel)
+
+    def apply(self):
+        self.result = self.entry.get()
+
+
+def _titlebar(root, mode):
     import ctypes
+
+    def colorref(color):
+        return int.from_bytes(bytes.fromhex(color[1:]), "little")
+
     try:
         handle = ctypes.c_void_p(int(root.wm_frame(), 0))
-        enabled = ctypes.c_int(1)
-        ctypes.windll.dwmapi.DwmSetWindowAttribute(
-            handle, 20, ctypes.byref(enabled), ctypes.sizeof(enabled))
+        background, foreground = PALETTES[mode]
+        for attribute, value in ((20, mode == "dark"), (34, colorref(background)),
+                                 (35, colorref(background)), (36, colorref(foreground))):
+            setting = ctypes.c_uint(value)
+            ctypes.windll.dwmapi.DwmSetWindowAttribute(
+                handle, attribute, ctypes.byref(setting), ctypes.sizeof(setting))
     except (AttributeError, OSError):
         pass

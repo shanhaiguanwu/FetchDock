@@ -4,6 +4,31 @@
 
   var DEFAULTS = { tdm_send_cookies: true, tdm_precheck: true, tdm_auto_start: true };
 
+  const capture = document.getElementById("capture-downloads");
+  const captureStatus = document.getElementById("capture-status");
+  const downloadPermission = { permissions: ["downloads"] };
+  async function refreshCapture() {
+    capture.checked = await chrome.permissions.contains(downloadPermission);
+  }
+  refreshCapture().then(() => { capture.disabled = false; }).catch(() => {
+    captureStatus.textContent = "无法读取浏览器下载权限。";
+  });
+  capture.addEventListener("change", async function () {
+    capture.disabled = true;
+    captureStatus.textContent = "";
+    try {
+      const granted = capture.checked
+        ? await chrome.permissions.request(downloadPermission)
+        : await chrome.permissions.remove(downloadPermission);
+      if (!granted) captureStatus.textContent = "浏览器未更改下载权限。";
+    } catch (_) {
+      captureStatus.textContent = "无法更改浏览器下载权限。";
+    } finally {
+      try { await refreshCapture(); } catch (_) { capture.checked = false; }
+      capture.disabled = false;
+    }
+  });
+
   chrome.storage.sync.get(DEFAULTS, function (v) {
     document.getElementById("send-cookies").checked = v.tdm_send_cookies !== false;
     document.getElementById("precheck").checked = v.tdm_precheck !== false;
@@ -27,7 +52,7 @@
   document.getElementById("precheck").addEventListener("change", save);
   document.getElementById("auto-start").addEventListener("change", save);
   document.getElementById("install-command").value = "python native_host.py --install " + chrome.runtime.id;
-  document.getElementById("install-command-packaged").value = '& "$env:LOCALAPPDATA\\Programs\\FetchDock\\FetchDockNative.exe" --install ' + chrome.runtime.id;
+  document.getElementById("install-command-packaged").value = '& "D:\\Program Files\\FetchDock\\FetchDockNative.exe" --install ' + chrome.runtime.id;
   document.getElementById("start-downloader").addEventListener("click", function () {
     var button = this, status = document.getElementById("launch-status");
     button.disabled = true;

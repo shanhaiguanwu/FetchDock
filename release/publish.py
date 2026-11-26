@@ -10,8 +10,10 @@ import urllib.parse
 import urllib.request
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+from app_version import VERSION
 API = "https://api.github.com/repos/shanhaiguanwu/Codex_workspace"
-TAG = "FetchDock-v2.0.2"
+TAG = "FetchDock-v" + VERSION
 
 def token():
     configured = os.getenv("GH_TOKEN") or os.getenv("GITHUB_TOKEN")
@@ -44,8 +46,9 @@ def main():
         return
 
     artifacts = ROOT / ".publish" / "artifacts"
-    names = ["FetchDock-2.0.2-windows-x64-setup.exe", "FetchDock-2.0.2-windows-x64-portable.zip",
-             "FetchDock-2.0.2-browser-extension.zip", "FetchDock-2.0.2-source.zip", "SHA256SUMS.txt"]
+    names = ["FetchDock-%s-%s" % (VERSION, suffix) for suffix in
+             ("windows-x64-setup.exe", "windows-x64-portable.zip", "browser-extension.zip", "source.zip")]
+    names.append("SHA256SUMS.txt")
     for name in names:
         if not (artifacts / name).is_file():
             raise FileNotFoundError(name)
@@ -58,8 +61,8 @@ def main():
         if error.code != 404:
             raise
         release = request(API + "/releases", "POST", {"tag_name": TAG, "target_commitish": commit,
-            "name": "FetchDock 2.0.2 · Windows x64", "draft": True, "make_latest": "false",
-            "body": (ROOT / "release" / "RELEASE-2.0.2.md").read_text(encoding="utf-8")})
+            "name": "FetchDock %s · Windows x64" % VERSION, "draft": True, "make_latest": "false",
+            "body": (ROOT / "release" / ("RELEASE-%s.md" % VERSION)).read_text(encoding="utf-8")})
     upload_url = release["upload_url"].split("{")[0]
     existing = {asset["name"]: asset for asset in request(release["assets_url"])}
     for name in names:

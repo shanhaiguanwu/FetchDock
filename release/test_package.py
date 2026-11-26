@@ -13,6 +13,8 @@ import threading
 import time
 import urllib.request
 import winreg
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from app_version import VERSION
 
 app_dir, media_dir = map(lambda value: Path(value).resolve(), sys.argv[1:3])
 work = Path(tempfile.mkdtemp(prefix="package-test-", dir=app_dir.parent))
@@ -23,7 +25,7 @@ settings.mkdir(parents=True)
 (settings / "settings.json").write_text(json.dumps({"dir": str(downloads), "threads": 2,
     "proxy": "direct", "max_tasks": 4, "browser_bridge": True, "bridge_port": 16795}), encoding="utf-8")
 (settings / "preserve-on-uninstall.txt").write_text("user data must survive uninstall", encoding="utf-8")
-env = dict(os.environ, APPDATA=str(work / "appdata"), PYTHONIOENCODING="utf-8")
+env = dict(os.environ, APPDATA=str(work / "appdata"), PYTHONIOENCODING="utf-8", FETCHDOCK_TEST_NO_UPDATES="1")
 opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 class Handler(SimpleHTTPRequestHandler):
@@ -113,7 +115,7 @@ try:
     for tool in ("ffmpeg", "ffprobe", "yt-dlp"):
         result = subprocess.run([str(app_dir / ("bin/%s.exe" % tool)), "--version" if tool == "yt-dlp" else "-version"], capture_output=True, timeout=10)
         assert result.returncode == 0
-    assert json.loads((app_dir / "browser_ext/manifest.json").read_text(encoding="utf-8"))["version"] == "2.0.2"
+    assert json.loads((app_dir / "browser_ext/manifest.json").read_text(encoding="utf-8"))["version"] == VERSION
     print("PASS: installed GUI, binary native protocol, registration, HTTP bytes, HLS, AES-HLS, DASH, bundled tools, extension version")
     print("Isolated user data:", settings)
 finally:

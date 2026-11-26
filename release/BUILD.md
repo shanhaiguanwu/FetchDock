@@ -7,7 +7,11 @@
 
 安装包和便携 ZIP 生成到 `.publish/artifacts/`。PyInstaller 生成单一目录中的 GUI 和控制台原生宿主，二者共享依赖；安装程序按当前用户安装，不需要管理员权限。
 
-安装测试：先将安装包以 `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NOICONS /DIR="隔离目录"` 安装到隔离目录，再执行 `python release/test_package.py 隔离安装目录 有效媒体样本目录`。媒体样本可先运行 `node format_test.cjs` 生成，位于 `.hallmark/formats-*/media/`。测试使用隔离用户设置，临时注册原生宿主后恢复原注册，不读取真实账号。测试完成后运行隔离安装目录的 `unins000.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART`，检查用户数据仍保留。
+编译包测试：执行 `python release/test_package.py .publish/dist/FetchDock 有效媒体样本目录`。媒体样本可先运行 `node format_test.cjs` 生成，位于 `.hallmark/formats-*/media/`。测试使用隔离用户设置，临时注册原生宿主后恢复原注册，不读取真实账号。实际安装/卸载测试请使用独立 Windows 账户或虚拟机，避免覆盖正式安装的同 AppId 卸载注册。
+
+验证安装后的应用界面时，可使用 `/VERYSILENT /VERIFYINSTALL=1 /DIR="独立测试目录"` 安装同一套程序文件。此模式跳过开始菜单快捷方式、浏览器宿主和 Windows 卸载项的注册。
+
+版本统一维护于 `app_version.py`、`package.json`、`package-lock.json` 与 `browser_ext/manifest.json`，构建脚本会验证一致性。自动更新的认证、校验、空闲交接、失败重试保护见 `python -m unittest test_updater`；扩展重载策略见 `node --test browser_ext/tests/auto-update.test.js`。私有更新凭据只在桌面端使用，不随发布包分发。
 
 发布时额外提供独立扩展 ZIP、`git archive` 生成的对应应用源码 ZIP 和 SHA256SUMS.txt。只上传白名单发布文件，不打包 `.native-host`、下载文件、用户设置、Cookie、构建工具或 node_modules。
 

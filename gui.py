@@ -19,16 +19,21 @@ import queue
 import time
 import threading
 import urllib.request
+import sys
+from concurrent.futures import Future
+from pathlib import Path
 import tkinter as tk
-from tkinter import ttk, filedialog, messagebox, simpledialog
+from tkinter import ttk, filedialog, messagebox
 
 from downloader import (DownloadTask, make_command_refresh, http_open,
                         DEFAULT_UA)
 from hls_downloader import HlsDownloader
 from dash_downloader import DashDownloader
 from video_downloader import VideoDownloader, is_video_url
-from ui_theme import COLORS, FONTS, apply_theme
+from ui_theme import FONTS, PALETTES, THEME_LABELS, Scrollbar, TextPrompt, apply_theme
 from transfer import normalize_item, redact_log
+from app_version import VERSION
+import updater
 
 try:
     from browser_bridge import BrowserBridge
@@ -163,8 +168,17 @@ class DownloaderApp(tk.Tk):
         self._bridge_queue = queue.Queue()  # 扩展投递的任务（HTTP 线程 → 主线程）
         self._bridge_proxy_cache = ""
         self._bridge_status_cache = {}
+        self._update_lock = threading.Lock()
+        self._applying_update = False
+        self._update_events = queue.Queue()
+        self._update_busy = False
+        self._pending_update = None
+        root = Path(sys.executable if getattr(sys, "frozen", False) else __file__).resolve().parent
+        self._extension_version = json.loads((root / "browser_ext" / "manifest.json").read_text(encoding="utf-8"))["version"]
 
         self._cfg = load_config()
+        saved_theme = self._cfg.get("theme")
+        self.theme_mode = "light" if saved_theme == "light" else "dark"
         if os.environ.get("TDM_BROWSER_START") == "1":
             self._cfg["browser_bridge"] = True
             self._cfg["bridge_port"] = 16788
@@ -179,41 +193,45 @@ class DownloaderApp(tk.Tk):
         self._start_bridge()
         self._refresh_proxy_hint()
         self._log_proxy_status()
+        if getattr(sys, "frozen", False) and os.environ.get("FETCHDOCK_TEST_NO_UPDATES") != "1":
+            self.after(15000, self._auto_update)
 
     # -------------------- UI 构建 --------------------
 
     def _build_ui(self):
-        self.style = apply_theme(self)
+        apply_theme(self, self.theme_mode)
+        bg, fg = PALETTES[self.theme_mode]
         self.columnconfigure(0, weight=1)
         self.rowconfigure(1, weight=1)
 
-        mast = ttk.Frame(self, padding=(28, 20))
+        mast = ttk.Frame(self, padding=(24, 14))
         mast.grid(row=0, column=0, sticky="ew")
-        ttk.Label(mast, text="多线程下载器", style="Section.TLabel").pack(side="left")
-        ttk.Label(mast, text="HTTP / HLS / DASH / 视频站",
-                  style="Muted.TLabel").pack(side="right")
-        ttk.Separator(self).grid(row=0, column=0, sticky="sew")
+        ttk.Label(mast, text="FetchDock", style="Brand.TLabel").pack(side="left")
+        ttk.Label(mast, text="多线程下载器", style="Small.TLabel").pack(side="left", padx=12)
+        self.theme_label = tk.StringVar(value=self._theme_button_text())
+        ttk.Button(mast, textvariable=self.theme_label, width=12,
+                   command=self._toggle_theme).pack(side="right")
 
-        body = ttk.Frame(self, padding=(24, 20, 24, 0))
+        body = ttk.Frame(self, padding=(24, 0, 24, 0))
         body.grid(row=1, column=0, sticky="nsew")
         body.columnconfigure(1, weight=1)
         body.rowconfigure(0, weight=1)
 
         # 参数台可独立滚动；小窗口展开高级设置也不会挤掉任务表。
-        rail = ttk.Frame(body, style="Panel.TFrame", width=300)
-        rail.grid(row=0, column=0, sticky="ns", padx=(0, 24))
+        rail = ttk.Frame(body, style="Card.TFrame", width=300, padding=6)
+        rail.grid(row=0, column=0, sticky="ns", padx=(0, 20))
         rail.grid_propagate(False)
         rail.columnconfigure(0, weight=1)
         rail.rowconfigure(0, weight=1)
         self.settings_canvas = tk.Canvas(
-            rail, background=COLORS["panel"], highlightthickness=0,
+            rail, background=bg, highlightthickness=0,
             width=284, borderwidth=0)
         self.settings_canvas.grid(row=0, column=0, sticky="nsew")
-        rail_scroll = ttk.Scrollbar(rail, orient="vertical",
+        rail_scroll = Scrollbar(rail, orient="vertical",
                                    command=self.settings_canvas.yview)
         rail_scroll.grid(row=0, column=1, sticky="ns")
         self.settings_canvas.configure(yscrollcommand=rail_scroll.set)
-        settings = ttk.Frame(self.settings_canvas, style="Panel.TFrame", padding=(16, 16, 16, 8))
+        settings = ttk.Frame(self.settings_canvas, padding=(12, 12, 12, 8))
         self._settings_window = self.settings_canvas.create_window((0, 0), window=settings, anchor="nw")
         self._settings_width = None
         self._settings_region = None
@@ -222,8 +240,8 @@ class DownloaderApp(tk.Tk):
         self.bind("<MouseWheel>", self._scroll_settings)
         self.bind("<FocusIn>", self._reveal_setting)
 
-        ttk.Label(settings, text="新建下载", style="PanelTitle.TLabel").pack(anchor="w", pady=(0, 12))
-        ttk.Label(settings, text="下载地址", style="Panel.TLabel").pack(anchor="w")
+        ttk.Label(settings, text="新建下载", style="Heading.TLabel").pack(anchor="w", pady=(0, 12))
+        ttk.Label(settings, text="下载地址").pack(anchor="w")
         self.url_var = tk.StringVar()
         self.url_entry = ttk.Entry(settings, textvariable=self.url_var, width=22)
         self.url_entry.pack(fill="x", pady=(6, 6))
@@ -231,23 +249,23 @@ class DownloaderApp(tk.Tk):
         ttk.Button(settings, text="添加任务", style="Primary.TButton",
                    command=self._add_task).pack(fill="x")
         ttk.Label(settings, text="自动识别下载类型  /  Enter 添加",
-                  style="PanelMuted.TLabel", font=FONTS["small"]).pack(anchor="w", pady=(4, 10))
+                  style="Small.TLabel").pack(anchor="w", pady=(4, 10))
 
-        ttk.Label(settings, text="保存位置", style="Panel.TLabel").pack(anchor="w")
+        ttk.Label(settings, text="保存位置").pack(anchor="w")
         self.dir_var = tk.StringVar(value=self._cfg.get("dir", os.path.join(os.path.expanduser("~"), "Downloads")))
         ttk.Entry(settings, textvariable=self.dir_var, width=22).pack(fill="x", pady=(6, 2))
-        directory_actions = ttk.Frame(settings, style="Panel.TFrame")
+        directory_actions = ttk.Frame(settings)
         directory_actions.pack(fill="x", pady=(0, 8))
-        ttk.Button(directory_actions, text="选择目录", style="Panel.TButton",
+        ttk.Button(directory_actions, text="选择目录",
                    command=self._choose_dir).pack(side="left")
-        ttk.Button(directory_actions, text="打开目录", style="Panel.TButton",
+        ttk.Button(directory_actions, text="打开目录",
                    command=self._open_dir).pack(side="right")
 
-        parallel = ttk.Frame(settings, style="Panel.TFrame")
+        parallel = ttk.Frame(settings)
         parallel.pack(fill="x")
         parallel.columnconfigure((0, 1), weight=1, uniform="parallel")
-        ttk.Label(parallel, text="每项线程", style="Panel.TLabel").grid(row=0, column=0, sticky="w")
-        ttk.Label(parallel, text="同时下载", style="Panel.TLabel").grid(row=0, column=1, sticky="w", padx=(12, 0))
+        ttk.Label(parallel, text="每项线程").grid(row=0, column=0, sticky="w")
+        ttk.Label(parallel, text="同时下载").grid(row=0, column=1, sticky="w", padx=(12, 0))
         self.threads_var = tk.IntVar(value=self._cfg.get("threads", 8))
         ttk.Spinbox(parallel, from_=1, to=64, textvariable=self.threads_var,
                     width=4).grid(row=1, column=0, sticky="ew", pady=(6, 10))
@@ -257,31 +275,30 @@ class DownloaderApp(tk.Tk):
         max_tasks.grid(row=1, column=1, sticky="ew", padx=(12, 0), pady=(6, 10))
         max_tasks.bind("<FocusOut>", lambda e: self._on_max_tasks_change())
         max_tasks.bind("<Return>", lambda e: self._on_max_tasks_change())
-        ttk.Label(settings, text="限速  KB/s", style="Panel.TLabel").pack(anchor="w")
+        ttk.Label(settings, text="限速  KB/s").pack(anchor="w")
         self.rate_var = tk.StringVar(value=str(self._cfg.get("rate", 0)))
         ttk.Entry(settings, textvariable=self.rate_var, width=22).pack(fill="x", pady=(8, 4))
-        ttk.Label(settings, text="0 表示不限速", style="PanelMuted.TLabel",
-                  font=FONTS["small"]).pack(anchor="w")
+        ttk.Label(settings, text="0 表示不限速", style="Small.TLabel").pack(anchor="w")
         self.advanced_button = ttk.Button(rail, text="+  代理与自动续链",
-                                          style="Panel.TButton", command=self._toggle_advanced)
-        self.advanced_button.grid(row=1, column=0, columnspan=2, sticky="ew", padx=16)
-        self.advanced_panel = ttk.Frame(settings, style="Panel.TFrame")
-        ttk.Label(self.advanced_panel, text="代理（可选）", style="Panel.TLabel").pack(anchor="w", pady=(12, 0))
+                                          command=self._toggle_advanced)
+        self.advanced_button.grid(row=1, column=0, columnspan=2, sticky="ew", padx=16, pady=(6, 0))
+        self.advanced_panel = ttk.Frame(settings)
+        ttk.Label(self.advanced_panel, text="代理（可选）").pack(anchor="w", pady=(12, 0))
         self.proxy_var = tk.StringVar(value=str(self._cfg.get("proxy", "")))
         ttk.Entry(self.advanced_panel, textvariable=self.proxy_var, width=22).pack(fill="x", pady=(8, 4))
         self.proxy_hint_var = tk.StringVar(value="")
         ttk.Label(self.advanced_panel, textvariable=self.proxy_hint_var, wraplength=225,
-                  style="PanelMuted.TLabel", font=FONTS["small"]).pack(anchor="w")
+                  style="Small.TLabel").pack(anchor="w")
         self.proxy_var.trace_add("write", self._on_proxy_change)
-        ttk.Label(self.advanced_panel, text="续链命令（可选）", style="Panel.TLabel").pack(anchor="w", pady=(16, 0))
+        ttk.Label(self.advanced_panel, text="续链命令（可选）").pack(anchor="w", pady=(16, 0))
         self.refresh_cmd_var = tk.StringVar(value=str(self._cfg.get("refresh_cmd", "")))
         self._refresh_command = self.refresh_cmd_var.get()
         self.refresh_cmd_var.trace_add("write", lambda *_: setattr(
             self, "_refresh_command", self.refresh_cmd_var.get().strip()))
         ttk.Entry(self.advanced_panel, textvariable=self.refresh_cmd_var, width=22).pack(fill="x", pady=(8, 4))
-        ttk.Button(self.advanced_panel, text="续链说明", style="Panel.TButton",
+        ttk.Button(self.advanced_panel, text="续链说明",
                    command=self._show_refresh_help).pack(anchor="w")
-        self.bridge_panel = ttk.Frame(rail, style="Panel.TFrame", padding=(16, 8, 16, 12))
+        self.bridge_panel = ttk.Frame(rail, padding=(16, 8, 16, 12))
         self.bridge_panel.grid(row=2, column=0, columnspan=2, sticky="ew")
         self.bridge_var = tk.BooleanVar(
             value=bool(self._cfg.get("browser_bridge", True)))
@@ -289,8 +306,8 @@ class DownloaderApp(tk.Tk):
                         command=self._on_bridge_toggle).pack(anchor="w")
         self.bridge_status_var = tk.StringVar(value="未启动")
         ttk.Label(self.bridge_panel, textvariable=self.bridge_status_var, wraplength=225,
-                  style="PanelMuted.TLabel", font=FONTS["small"]).pack(anchor="w")
-        ttk.Button(self.bridge_panel, text="安装说明", style="Panel.TButton",
+                  style="Small.TLabel").pack(anchor="w")
+        ttk.Button(self.bridge_panel, text="安装说明",
                    command=self._show_bridge_help).pack(anchor="w", pady=(4, 0))
 
         workspace = ttk.Frame(body)
@@ -302,11 +319,11 @@ class DownloaderApp(tk.Tk):
         ttk.Label(queue_header, text="下载队列", style="Heading.TLabel").pack(side="left")
         self.queue_var = tk.StringVar(value="0 个任务")
         ttk.Label(queue_header, textvariable=self.queue_var,
-                  style="Muted.TLabel").pack(side="left", padx=16)
+                  style="Small.TLabel").pack(side="left", padx=16)
         ttk.Button(queue_header, text="恢复断点任务", style="Quiet.TButton",
                    command=self._import_resume_meta).pack(side="right")
 
-        mid = ttk.Frame(workspace, style="Surface.TFrame")
+        mid = ttk.Frame(workspace, style="Card.TFrame", padding=(8, 8, 6, 6))
         mid.grid(row=1, column=0, sticky="nsew")
         mid.columnconfigure(0, weight=1)
         mid.rowconfigure(0, weight=1)
@@ -322,53 +339,49 @@ class DownloaderApp(tk.Tk):
         self.tree.column("name", width=270, minwidth=130, anchor="w")
         for col, width in (("state", 80), ("size", 100), ("speed", 105), ("progress", 75)):
             self.tree.column(col, width=width, minwidth=width, stretch=False, anchor="center")
-        for state in ("done", "error", "paused", "queued", "expired", "running"):
-            self.tree.tag_configure(state, foreground=COLORS["ink"])
-        self.tree.tag_configure("alternate", background=COLORS["paper"])
-        vsb = ttk.Scrollbar(mid, orient="vertical", command=self.tree.yview)
-        hsb = ttk.Scrollbar(mid, orient="horizontal", command=self.tree.xview)
+        vsb = Scrollbar(mid, orient="vertical", command=self.tree.yview)
+        hsb = Scrollbar(mid, orient="horizontal", command=self.tree.xview)
         self.tree.configure(yscrollcommand=vsb.set, xscrollcommand=hsb.set)
         self.tree.grid(row=0, column=0, sticky="nsew")
         vsb.grid(row=0, column=1, sticky="ns")
         hsb.grid(row=1, column=0, sticky="ew")
         self.tree.bind("<<TreeviewSelect>>", self._on_select)
-        self.empty_panel = ttk.Frame(mid, style="Surface.TFrame", padding=20)
-        ttk.Label(self.empty_panel, text="队列准备就绪", font=FONTS["title"],
-                  background=COLORS["surface"]).pack(pady=(0, 10))
+        self.empty_panel = ttk.Frame(mid, padding=20)
+        ttk.Label(self.empty_panel, text="暂无下载任务", style="Section.TLabel").pack(pady=(0, 6))
         ttk.Label(self.empty_panel, text="在左侧粘贴下载地址，或恢复已有断点任务。",
-                  foreground=COLORS["muted"], background=COLORS["surface"]).pack()
+                  style="Small.TLabel").pack()
         self.empty_panel.place(relx=0.5, rely=0.5, anchor="center")
 
         # 任务控制台：选择、数据与操作处在同一视线内。
-        prog = ttk.Frame(workspace, style="Dark.TFrame", padding=(22, 18))
+        prog = ttk.Frame(workspace, style="Card.TFrame", padding=(16, 12))
         prog.grid(row=2, column=0, sticky="ew", pady=(18, 0))
         prog.columnconfigure(0, weight=1)
         self.detail_name_var = tk.StringVar(value="选择一个任务")
         self.detail_name_label = ttk.Label(prog, textvariable=self.detail_name_var,
-                                           style="DetailTitle.TLabel", width=1)
+                                           style="Section.TLabel", width=1)
         self.detail_name_label.grid(row=0, column=0, sticky="ew")
         self.percent_var = tk.StringVar(value="—")
         ttk.Label(prog, textvariable=self.percent_var, style="Figure.TLabel").grid(
             row=0, column=1, rowspan=2, sticky="e", padx=(12, 0))
         self.info_var = tk.StringVar(value="任务进度与传输状态将在这里显示。")
         self.detail_info_label = ttk.Label(prog, textvariable=self.info_var,
-                                           style="DarkMuted.TLabel")
+                                           style="Small.TLabel")
         self.detail_info_label.grid(row=1, column=0, sticky="w", pady=(6, 12))
         self.progress_var = tk.DoubleVar(value=0)
         self.progress_bar = ttk.Progressbar(prog, variable=self.progress_var, maximum=1.0)
         self.progress_bar.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(0, 14), ipady=1)
         self.segment_heading_var = tk.StringVar(value="分段进度")
-        ttk.Label(prog, textvariable=self.segment_heading_var, style="DarkMuted.TLabel",
-                  font=FONTS["small"]).grid(row=3, column=0, columnspan=2, sticky="w", pady=(0, 4))
-        segments = ttk.Frame(prog, style="Dark.TFrame")
+        ttk.Label(prog, textvariable=self.segment_heading_var, style="Small.TLabel").grid(
+            row=3, column=0, columnspan=2, sticky="w", pady=(0, 4))
+        segments = ttk.Frame(prog)
         segments.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(0, 10))
         segments.columnconfigure(0, weight=1)
         self.segment_canvas = tk.Canvas(
-            segments, height=48, background=COLORS["dark"], borderwidth=0,
-            highlightthickness=1, highlightbackground=COLORS["rule"],
-            highlightcolor=COLORS["ink"], takefocus=True, yscrollincrement=24)
+            segments, height=48, background=bg, borderwidth=0,
+            highlightthickness=1, highlightbackground=bg,
+            highlightcolor=fg, takefocus=True, yscrollincrement=24)
         self.segment_canvas.grid(row=0, column=0, sticky="ew")
-        segment_scroll = ttk.Scrollbar(segments, orient="vertical", command=self.segment_canvas.yview)
+        segment_scroll = Scrollbar(segments, orient="vertical", command=self.segment_canvas.yview)
         segment_scroll.grid(row=0, column=1, sticky="ns")
         self.segment_canvas.configure(yscrollcommand=segment_scroll.set)
         self.segment_canvas.bind("<Configure>", lambda e: self._update_segments(self._selected_task()))
@@ -376,12 +389,12 @@ class DownloaderApp(tk.Tk):
             self.segment_canvas.bind(key, lambda e, d=direction: self.segment_canvas.yview_scroll(d, "units"))
         self.segment_canvas.bind("<MouseWheel>", lambda e:
                                  self.segment_canvas.yview_scroll(-int(e.delta / 120), "units") or "break")
-        ctl = ttk.Frame(prog, style="Dark.TFrame")
+        ctl = ttk.Frame(prog)
         ctl.grid(row=5, column=0, columnspan=2, sticky="ew")
-        self.pause_button = ttk.Button(ctl, text="暂停", style="Dark.TButton", command=self._pause)
-        self.resume_button = ttk.Button(ctl, text="继续", style="Dark.TButton", command=self._resume)
-        self.cancel_button = ttk.Button(ctl, text="取消", style="Dark.TButton", command=self._cancel)
-        self.replace_button = ttk.Button(ctl, text="更换地址", style="Dark.TButton", command=self._replace_url)
+        self.pause_button = ttk.Button(ctl, text="暂停", command=self._pause)
+        self.resume_button = ttk.Button(ctl, text="继续", command=self._resume)
+        self.cancel_button = ttk.Button(ctl, text="取消", command=self._cancel)
+        self.replace_button = ttk.Button(ctl, text="更换地址", command=self._replace_url)
         for button in (self.pause_button, self.resume_button, self.cancel_button):
             button.pack(side="left", padx=(0, 8))
         self.replace_button.pack(side="right")
@@ -393,26 +406,126 @@ class DownloaderApp(tk.Tk):
         self.log_button.pack(side="left")
         ttk.Button(log_header, text="清空日志", style="Quiet.TButton",
                    command=self._clear_log).pack(side="right")
-        self.log_panel = ttk.Frame(workspace)
+        self.log_panel = ttk.Frame(workspace, style="Card.TFrame", padding=6)
         self.log_text = tk.Text(self.log_panel, height=4, state="disabled", wrap="word",
-                                font=FONTS["small"], background=COLORS["panel"],
-                                foreground=COLORS["secondary"], borderwidth=0,
+                                font=FONTS["small"], background=bg,
+                                foreground=fg, borderwidth=0,
                                 padx=12, pady=10, highlightthickness=1,
-                                highlightbackground=COLORS["rule"],
-                                highlightcolor=COLORS["ink"], takefocus=True,
-                                selectbackground=COLORS["ink"], selectforeground=COLORS["paper"])
-        log_vsb = ttk.Scrollbar(self.log_panel, orient="vertical", command=self.log_text.yview)
+                                highlightbackground=bg,
+                                highlightcolor=fg, takefocus=True,
+                                selectbackground=fg, selectforeground=bg)
+        log_vsb = Scrollbar(self.log_panel, orient="vertical", command=self.log_text.yview)
         self.log_text.configure(yscrollcommand=log_vsb.set)
         self.log_text.pack(side="left", fill="both", expand=True)
         log_vsb.pack(side="right", fill="y")
         footer = ttk.Frame(self, padding=(24, 8))
         footer.grid(row=2, column=0, sticky="ew")
         ttk.Label(footer, text="超出并行上限的任务会自动排队。",
-                  style="Muted.TLabel", font=FONTS["small"]).pack(side="left")
-        ttk.Label(footer, text="断点续传 / 自动续链", style="Muted.TLabel",
-                  font=FONTS["small"]).pack(side="right")
+                  style="Small.TLabel").pack(side="left")
+        if getattr(sys, "frozen", False):
+            self.update_status = tk.StringVar(value="%s · 自动更新已开启" % VERSION)
+            ttk.Label(footer, textvariable=self.update_status, style="Small.TLabel").pack(side="left", padx=12)
+            ttk.Button(footer, text="检查更新", command=self._check_updates).pack(side="left", padx=4)
+            ttk.Button(footer, text="更新凭据", command=self._set_update_token).pack(side="left", padx=4)
         self._update_progress(time.time())
         self.after_idle(self.url_entry.focus_set)
+
+    def _theme_button_text(self):
+        other = "light" if self.theme_mode == "dark" else "dark"
+        return "切换到" + THEME_LABELS[other]
+
+    def _toggle_theme(self):
+        self.theme_mode = "light" if self.theme_mode == "dark" else "dark"
+        apply_theme(self, self.theme_mode)
+        bg, fg = PALETTES[self.theme_mode]
+        self.theme_label.set(self._theme_button_text())
+        self.settings_canvas.configure(background=bg)
+        self.segment_canvas.configure(background=bg, highlightbackground=bg, highlightcolor=fg)
+        self.log_text.configure(background=bg, foreground=fg, highlightbackground=bg,
+                                highlightcolor=fg, selectbackground=fg, selectforeground=bg)
+        self._update_segments(self._selected_task())
+        persisted = load_config()
+        persisted["theme"] = self.theme_mode
+        save_config(persisted)
+
+    def _set_update_token(self):
+        value = TextPrompt("GitHub 更新凭据",
+            "输入仅限 shanhaiguanwu/Codex_workspace、Contents 只读权限的 GitHub 令牌。\n"
+            "令牌由 Windows 加密保存，不会传给浏览器扩展。\n已有 Git 登录凭据时无需填写。",
+            show="*", parent=self).result
+        if value:
+            try:
+                updater.save_token(value)
+            except updater.UpdateError as error:
+                messagebox.showerror("无法保存更新凭据", str(error), parent=self)
+                return
+            self._check_updates()
+
+    def _auto_update(self):
+        self._check_updates(automatic=True)
+        self.after(6 * 60 * 60 * 1000, self._auto_update)
+
+    def _check_updates(self, automatic=False):
+        if self._update_busy or self._pending_update:
+            return
+        self._update_busy = True
+        self.update_status.set("正在检查更新…")
+
+        def work():
+            try:
+                token = updater.get_token()
+                release = updater.check_release(token=token)
+                if release is None:
+                    self._update_events.put(("latest", None))
+                    return
+                root = Path(sys.executable).resolve().parent
+                failed = root / ".updates" / "failed-version.txt"
+                if automatic and failed.exists() and failed.read_text(encoding="ascii").strip() == release["version"]:
+                    raise updater.UpdateError("此版本上次安装失败，已停止自动重试。请查看安装日志后点击“检查更新”重试。")
+                self._update_events.put(("downloading", release["version"]))
+                path = updater.download_release(release, root, token=token)
+                self._update_events.put(("ready", (release, path)))
+            except updater.UpdateError as error:
+                self._update_events.put(("error", str(error)))
+            except Exception:
+                self._update_events.put(("error", "更新未完成，请检查网络和更新凭据后重试。"))
+        threading.Thread(target=work, daemon=True, name="fetchdock-update").start()
+
+    def _process_updates(self):
+        while not self._update_events.empty():
+            kind, value = self._update_events.get_nowait()
+            if kind == "downloading":
+                self.update_status.set("正在下载 %s…" % value)
+                continue
+            self._update_busy = False
+            if kind == "ready":
+                self._pending_update = value
+            elif kind == "latest":
+                self.update_status.set("%s · 已是最新版本" % VERSION)
+            else:
+                self.update_status.set("更新暂不可用，详见运行日志")
+                self._log(value)
+        if not self._pending_update or not self._update_lock.acquire(blocking=False):
+            return False
+        try:
+            if (not self._bridge_queue.empty() or any(task.state in
+                    ("running", "probing", "merging", "queued") for task in self.tasks)):
+                self.update_status.set("新版已下载，等待任务完成后自动更新")
+                return False
+            self._applying_update = True
+        finally:
+            self._update_lock.release()
+        release, path = self._pending_update
+        try:
+            updater.launch_installer(path, release, Path(sys.executable).resolve().parent, os.getpid())
+        except Exception:
+            self._applying_update = False
+            self._pending_update = None
+            self.update_status.set("自动安装未启动，请重新检查更新")
+            self._log("自动安装未启动，现有版本继续运行。")
+            return False
+        self._on_close()
+        return True
 
     def _toggle_advanced(self):
         if self.advanced_panel.winfo_manager():
@@ -772,9 +885,9 @@ class DownloaderApp(tk.Tk):
         if task.state in ("running", "probing", "merging"):
             messagebox.showwarning("请先暂停", "请先暂停该任务，再更换下载地址。")
             return
-        url = simpledialog.askstring(
+        url = TextPrompt(
             "更换下载地址", "粘贴新的 HTTP/HTTPS 下载地址：",
-            initialvalue=task.url, parent=self)
+            initialvalue=task.url, parent=self).result
         if url is None:
             return
         url = url.strip()
@@ -856,7 +969,7 @@ class DownloaderApp(tk.Tk):
             port = None
         try:
             self.bridge = BrowserBridge(port=port, on_add=self._bridge_on_add,
-                                        on_ping=lambda: dict(self._bridge_status_cache))
+                                        on_ping=lambda: {**self._bridge_status_cache, "download_capture": True})
             self.bridge.start()
             self._cfg["bridge_port"] = self.bridge.port
             self.bridge_status_var.set("已开启（端口 %d）" % self.bridge.port)
@@ -887,20 +1000,55 @@ class DownloaderApp(tk.Tk):
 
     def _show_bridge_help(self):
         messagebox.showinfo(
-            "浏览器增强（右键下载）",
-            "开启后，本程序会在本机（127.0.0.1，仅本机可访问）提供一个小接口，"
-            "供浏览器扩展把「右键下载」的任务送进来。\n\n"
+            "浏览器增强",
+            "开启后，FetchDock 下载助手可发送右键下载、网盘和自动接管的任务。\n\n"
             "安装步骤：\n"
             "1. 打开浏览器扩展管理页（Chrome 地址栏输入：chrome://extensions/）\n"
             "2. 打开右上角「开发者模式」开关\n"
             "3. 点「加载已解压的扩展程序」，选择本程序目录下的：\n"
             "   %s\n"
-            "4. 任意网页上点右键，即可看到「多线程下载器」菜单\n\n"
+            "4. 在扩展选项开启「自动接管浏览器下载」并授权。\n\n"
             "详细步骤见该目录里的「安装说明.md」。"
             % os.path.join(os.path.dirname(os.path.abspath(__file__)),
                            "browser_ext"))
 
     def _bridge_on_add(self, payload):
+        if payload.get("source") == "browser-auto-capture":
+            return self._bridge_capture(payload)
+        with self._update_lock:
+            if self._applying_update:
+                return {"ok": False, "added": 0, "results": [], "error": "下载器正在更新，请稍后重试。"}
+            return self._bridge_accept(payload)
+
+    def _bridge_capture(self, payload):
+        deadline = time.monotonic() + 6
+        declined = {"ok": True, "added": 0, "results": [{"ok": False}]}
+        items = payload.get("items")
+        size, mime = payload.get("expected_size"), payload.get("expected_mime")
+        if (not isinstance(items, list) or len(items) != 1 or type(size) is not int or size <= 0
+                or not isinstance(mime, str) or not mime or not isinstance(items[0], dict)):
+            return declined
+        try:
+            raw = items[0]
+            item = normalize_item({"url": raw.get("url"), "filename": raw.get("filename"), "kind": "http"})
+        except ValueError:
+            return declined
+        ok, _ = self._bridge_precheck(item["url"], item["extra_headers"], expected=(size, mime))
+        if not ok:
+            return declined
+        acknowledged = Future()
+        with self._update_lock:
+            if self._applying_update or time.monotonic() >= deadline:
+                return declined
+            self._bridge_queue.put(dict(item, capture_ack=acknowledged))
+        try:
+            if acknowledged.result(timeout=max(0, deadline - time.monotonic())):
+                return {"ok": True, "added": 1, "results": [{"ok": True}]}
+        except TimeoutError:
+            acknowledged.cancel()
+        return declined
+
+    def _bridge_accept(self, payload):
         """桥接服务收到下载请求（HTTP 线程调用），返回给扩展的响应。
 
         这里只做校验与轻量预检，真正的任务添加通过队列投递到主线程。
@@ -937,14 +1085,14 @@ class DownloaderApp(tk.Tk):
         added = sum(1 for r in results if r.get("ok"))
         return {"ok": True, "added": added, "results": results}
 
-    def _bridge_precheck(self, url, extra_headers):
+    def _bridge_precheck(self, url, extra_headers, expected=None):
         """轻量预检：识别「网页链接」等明显不是文件的目标（尽力而为）。
 
         返回 (ok, info)：ok=False 时为明确拒绝（info 直接作为给扩展的结果）。
-        任何网络错误/超时都放行，交给下载器完整逻辑处理。
+        手动推送的网络错误交给下载器处理。自动接管必须验证浏览器看到的文件大小和类型。
         """
         pure = url.split("?", 1)[0].split("#", 1)[0].lower()
-        if pure.endswith((".html", ".htm", ".xhtml", ".shtml")):
+        if expected is None and pure.endswith((".html", ".htm", ".xhtml", ".shtml")):
             return True, {}
         try:
             headers = {"User-Agent": DEFAULT_UA, "Accept": "*/*",
@@ -953,7 +1101,7 @@ class DownloaderApp(tk.Tk):
                 if str(k).lower() != "range":
                     headers[str(k)] = str(v)
             req = urllib.request.Request(url, headers=headers)
-            resp = http_open(req, timeout=6,
+            resp = http_open(req, timeout=3 if expected else 6,
                              proxy=self._bridge_proxy_cache or None)
             try:
                 ctype = (resp.headers.get("Content-Type") or "").lower()
@@ -967,6 +1115,13 @@ class DownloaderApp(tk.Tk):
                     cl = resp.headers.get("Content-Length") or ""
                     if cl.isdigit():
                         size = int(cl)
+                if expected is not None:
+                    mime = ctype.split(";", 1)[0].strip()
+                    encoding = (resp.headers.get("Content-Encoding") or "identity").lower()
+                    same = ((size, mime) == expected and encoding == "identity" and
+                            mime not in ("text/html", "application/xhtml+xml") and
+                            (resp.status == 200 or resp.status == 206 and cr == "bytes 0-0/%d" % size))
+                    return same, {"size": size}
                 if "text/html" in ctype or "application/xhtml" in ctype:
                     return False, {
                         "url": url, "ok": False, "reason": "looks_like_page",
@@ -977,7 +1132,7 @@ class DownloaderApp(tk.Tk):
             finally:
                 resp.close()
         except Exception:
-            return True, {}
+            return expected is None, {}
 
     def _add_external_items(self, items):
         """把浏览器扩展投递的任务加入列表（主线程执行）。"""
@@ -994,7 +1149,11 @@ class DownloaderApp(tk.Tk):
             rate = 0
         proxy = self.proxy_var.get().strip()
         added = 0
+        accepted_captures = []
         for it in items:
+            capture = it.get("capture_ack")
+            if capture is not None and not capture.set_running_or_notify_cancel():
+                continue
             try:
                 url = str(it.get("url") or "")
                 kind = it.get("kind") or detect_kind(url)
@@ -1010,11 +1169,17 @@ class DownloaderApp(tk.Tk):
                     task.start()
                 self._log("来自浏览器：已添加 %s [%s]" % (url, kind.upper()))
                 added += 1
+                if capture is not None:
+                    accepted_captures.append(capture)
             except Exception as e:
+                if capture is not None:
+                    capture.set_result(False)
                 self._log("来自浏览器的任务添加失败：%s（%s）"
                           % (it.get("url") if isinstance(it, dict) else it, e))
         if added:
             self._save_pending_tasks()
+        for capture in accepted_captures:
+            capture.set_result(True)
 
     def _process_bridge_queue(self):
         """处理扩展投递的任务队列 + 刷新桥接状态缓存（主线程）。"""
@@ -1023,6 +1188,8 @@ class DownloaderApp(tk.Tk):
             self._bridge_status_cache = {
                 "tasks_total": len(self.tasks),
                 "tasks_running": self._running_count(),
+                "desktop_version": VERSION,
+                "extension_version": self._extension_version,
             }
         except Exception:
             pass
@@ -1048,14 +1215,14 @@ class DownloaderApp(tk.Tk):
     def _prompt_new_url(self, task):
         """弹窗让用户粘贴新的下载地址（可被测试替换）。"""
         label = task.filename or os.path.basename(task.url) or task.url
-        url = simpledialog.askstring(
+        url = TextPrompt(
             "下载源已过期",
             "任务「%s」的下载源已过期：\n%s\n\n"
             "已下载的内容不会丢失。\n"
             "粘贴新的下载地址后将自动从断点继续：\n"
             "（点“取消”可稍后通过“更换下载地址...”手动处理）"
             % (label, task.error or ""),
-            parent=self)
+            parent=self).result
         if url:
             self._supply_new_url(task, url.strip())
 
@@ -1093,10 +1260,12 @@ class DownloaderApp(tk.Tk):
     def _tick(self):
         self._drain_logs()
         self._process_bridge_queue()
+        if self._process_updates():
+            return
         self._handle_expired_tasks()
         self._try_start_queued()
         now = time.time()
-        for index, task in enumerate(self.tasks):
+        for task in self.tasks:
             item = self.task_rows.get(id(task))
             if not item:
                 continue
@@ -1106,25 +1275,10 @@ class DownloaderApp(tk.Tk):
             size = human_size(st["total"]) if st["total"] else human_size(st["downloaded"])
             speed = human_size(st["speed"]) + "/s" if st["speed"] else "-"
             pct = "%.1f%%" % (st["progress"] * 100) if st["total"] else "-"
-            tags = ()
-            if st["state"] == "done":
-                tags = ("done",)
-            elif st["state"] == "error":
-                tags = ("error",)
-            elif st["state"] == "paused":
-                tags = ("paused",)
-            elif st["state"] == "queued":
-                tags = ("queued",)
-            elif st["state"] == "expired":
-                tags = ("expired",)
-            elif st["state"] in ("running", "merging"):
-                tags = ("running",)
-            if index % 2:
-                tags += ("alternate",)
             values = (name, state_cn, size, speed, pct)
-            if self._row_values.get(item) != (values, tags):
-                self.tree.item(item, values=values, tags=tags)
-                self._row_values[item] = (values, tags)
+            if self._row_values.get(item) != values:
+                self.tree.item(item, values=values)
+                self._row_values[item] = values
         summary = "%d 个任务 / %d 项进行中" % (len(self.tasks), self._running_count())
         if self.queue_var.get() != summary:
             self.queue_var.set(summary)
@@ -1179,16 +1333,17 @@ class DownloaderApp(tk.Tk):
         else:
             message = "此下载方式由外部工具管理，未提供分段数据。"
         width = max(1, self.segment_canvas.winfo_width())
-        snapshot = (self.selected, entries, message, width)
+        snapshot = (self.selected, entries, message, width, self.theme_mode)
         if snapshot == self._segment_snapshot:
             return
         changed_task = self._segment_snapshot is None or self._segment_snapshot[0] != self.selected
         self._segment_snapshot = snapshot
         canvas = self.segment_canvas
         canvas.delete("all")
+        bg, fg = PALETTES[self.theme_mode]
         if not entries:
             self.segment_heading_var.set("分段进度")
-            canvas.create_text(8, 14, text=message, anchor="w", fill=COLORS["muted"], font=FONTS["small"])
+            canvas.create_text(8, 14, text=message, anchor="w", fill=fg, font=FONTS["small"])
             canvas.configure(scrollregion=(0, 0, width, 48))
         else:
             complete = sum(1 for _, done, total, _ in entries if total and done >= total)
@@ -1203,12 +1358,12 @@ class DownloaderApp(tk.Tk):
                 label = "%s  %s" % (name, percent)
                 if unit == "片":
                     label = "%s  %d / %d 片  %s" % (name, done, total, percent)
-                canvas.create_text(x, y, text=label, anchor="nw", fill=COLORS["ink"], font=FONTS["small"])
+                canvas.create_text(x, y, text=label, anchor="nw", fill=fg, font=FONTS["small"])
                 end = x + cell_width - 9
-                canvas.create_rectangle(x, y + 17, end, y + 21, fill=COLORS["dark_rule"], outline="")
+                canvas.create_rectangle(x, y + 17, end, y + 21, fill=bg, outline=fg)
                 if progress:
                     canvas.create_rectangle(x, y + 17, x + (end - x) * progress,
-                                            y + 21, fill=COLORS["ink"], outline="")
+                                            y + 21, fill=fg, outline="")
             canvas.configure(scrollregion=(0, 0, width, max(48, ((len(entries) + columns - 1) // columns) * 24)))
         if changed_task:
             canvas.yview_moveto(0)
@@ -1243,6 +1398,7 @@ class DownloaderApp(tk.Tk):
                 value = default
             variable.set(value)
         save_config({
+            "theme": self.theme_mode,
             "dir": self.dir_var.get().strip(),
             "threads": self.threads_var.get(),
             "rate": self.rate_var.get().strip(),

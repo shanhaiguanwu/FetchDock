@@ -4,20 +4,21 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>多线程下载器 · 抓取资源</title>
+<link rel="stylesheet" href="theme.css">
 <link rel="stylesheet" href="resources.css">
 </head>
-<body>
+<body class="page-layout">
 <header>
   <div class="head-row">
-    <img src="icons/icon48.png" alt="" class="logo">
     <div class="head-text">
       <h1>本页可下载资源</h1>
       <div class="page-title" id="page-title"></div>
     </div>
     <span class="bridge-pill" id="bridge-status">下载器检测中…</span>
+    <button id="theme-toggle" type="button" disabled>切换到象牙白</button>
   </div>
   <div class="toolbar">
-    <input id="filter" type="search" placeholder="搜索文件名 / 地址…" autocomplete="off">
+    <input id="filter" type="search" aria-label="搜索文件名或地址" placeholder="搜索文件名 / 地址…" autocomplete="off">
     <button id="sel-all" class="btn">全选</button>
     <button id="sel-none" class="btn">全不选</button>
     <button id="reload" class="btn">重新扫描</button>
@@ -35,10 +36,9 @@
   <div id="list"></div>
 </main>
 
-<footer>
-  <span id="footer-msg"></span>
-</footer>
+<footer role="status"></footer>
 
+<script src="theme.js"></script>
 <script src="shared.js"></script>
 <script src="resources.js"></script>
 </body>

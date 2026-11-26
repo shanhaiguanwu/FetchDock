@@ -4,13 +4,27 @@ const vm = require("node:vm");
 const fs = require("node:fs");
 const path = require("node:path");
 
-function loadBackground(missingHost = false, scanReply = { ok: true, resources: [] }) {
-  let ready = false, launches = 0, onMessage;
+function loadBackground(missingHost = false, scanReply = { ok: true, resources: [] }, captureReply = null,
+  permissionGranted = captureReply !== null) {
+  let ready = false, launches = 0, onMessage, onFilename, beforeRequest, headersReceived;
+  let permissionAdded, permissionRemoved;
   const posts = [];
+  const canceled = [];
+  const menus = [], tabMessages = [], notifications = [];
   const event = { addListener() {} };
+  const downloads = {
+    onDeterminingFilename: {
+      hasListener() { return !!onFilename; },
+      addListener(fn) { onFilename = fn; },
+      removeListener() { onFilename = undefined; },
+    },
+    async search() { return [{ state: "in_progress", danger: "safe" }]; },
+    async cancel(id) { canceled.push(id); },
+  };
   const chrome = {
     runtime: { id: "test", onConnect: event, onMessage: { addListener(handler) { onMessage = handler; } }, onInstalled: event, onStartup: event,
       getURL: x => "chrome-extension://test/" + x,
+      getManifest: () => require("../manifest.json"),
       sendNativeMessage(host, message, callback) {
         assert.equal(host, "com.tdm.downloader");
         assert.equal(message.action, "launch");
@@ -24,11 +38,21 @@ function loadBackground(missingHost = false, scanReply = { ok: true, resources: 
     storage: { sync: { async get(defaults) { return defaults; } },
       session: { async get() { return {}; }, async set() {} } },
     cookies: { async getAll() { return [{ name: "session", value: "fake" }]; } },
-    notifications: { create() {} },
-    contextMenus: { onClicked: event, removeAll() {}, create() {} },
+    notifications: { create(...args) { notifications.push(args.at(-1)); } },
+    contextMenus: { onClicked: event, removeAll(done) { menus.length = 0; done(); },
+      create(menu) { menus.push(menu); } },
     action: { onClicked: event },
-    webRequest: { onBeforeRequest: event, onHeadersReceived: event },
-    tabs: { onUpdated: event, onRemoved: event, async sendMessage() {
+    downloads: permissionGranted ? downloads : undefined,
+    permissions: {
+      onAdded: { addListener(fn) { permissionAdded = fn; } },
+      onRemoved: { addListener(fn) { permissionRemoved = fn; } },
+    },
+    webRequest: {
+      onBeforeRequest: { addListener(fn) { beforeRequest = fn; } },
+      onHeadersReceived: { addListener(fn) { headersReceived = fn; } },
+    },
+    tabs: { onUpdated: event, onRemoved: event, async sendMessage(...args) {
+      tabMessages.push(args);
       if (scanReply === null) throw new Error("Receiving end does not exist");
       return scanReply;
     } }
@@ -36,21 +60,48 @@ function loadBackground(missingHost = false, scanReply = { ok: true, resources: 
   const sandbox = { chrome, importScripts() {}, URL, TextEncoder, AbortController, setTimeout, clearTimeout,
     TDMShared: require("../shared"), TDMClient: require("../tdm-client"),
     TDMCloud: { attach() {} }, // This suite isolates the existing downloader transport.
+    TDMAutoUpdate: { attach() {} },
     async fetch(url, options) {
       if (url.endsWith("/ping")) {
         if (!ready) throw new Error("offline");
-        return { ok: true, json: async () => ({ ok: true, app: "tdm", bridge: "1.0" }) };
+        return { ok: true, json: async () => ({
+          ok: true, app: "tdm", bridge: "1.0", download_capture: captureReply !== null
+        }) };
       }
       const body = JSON.parse(options.body);
       posts.push(body);
+      if (body.source === "browser-auto-capture") {
+        return { ok: true, json: async () => captureReply };
+      }
       return { ok: true, json: async () => ({ ok: true, added: body.items.length,
         results: body.items.map(x => ({ ok: true, url: x.url })) }) };
     }
   };
   sandbox.self = sandbox;
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, "../background.js"), "utf8") +
-    "\nglobalThis.testAPI = { sendItems, maybeRecord };", sandbox);
+    "\nglobalThis.testAPI = { sendItems, maybeRecord, setupMenus, handleMenuClick };", sandbox);
   return { ...sandbox.testAPI, posts, launches: () => launches,
+    canceled, menus, tabMessages, notifications,
+    setCapturePermission(granted) {
+      chrome.downloads = granted ? downloads : undefined;
+      (granted ? permissionAdded : permissionRemoved)({ permissions: ["downloads"] });
+    },
+    async capture(overrides = {}, method = "GET", redirect = false) {
+      const url = "https://example.test/file";
+      const finalUrl = redirect ? "https://cdn.example.test/file" : url;
+      const request = { requestId: "1", type: "main_frame", tabId: 1, url, method };
+      if (method) {
+        beforeRequest(request);
+        if (redirect) beforeRequest({ ...request, url: finalUrl, method: "GET" });
+        headersReceived({ ...request, url: finalUrl, statusCode: 200, responseHeaders: [
+          { name: "Content-Type", value: "application/zip" },
+          { name: "Content-Length", value: "4096" },
+        ] });
+      }
+      if (!onFilename) return;
+      await new Promise(resolve => onFilename({ id: 14, url, finalUrl, danger: "safe",
+        state: "in_progress", filename: "Downloads/file.zip", ...overrides }, resolve));
+    },
     message: sender => new Promise(resolve => onMessage({ type: "launchForLinkSwift" }, sender, resolve)),
     request: msg => new Promise(resolve => onMessage(msg, {
       id: "test", url: chrome.runtime.getURL("resources.html")
@@ -100,6 +151,35 @@ test("right-clicking a Hugging Face preview submits the file URL to the download
     "https://huggingface.co/org/model/resolve/main/config.json?download=true");
 });
 
+test("cloud menu uses the manifest's cloud pages and sends the click only to the top-level selection", async () => {
+  const background = loadBackground(false, { ok: true });
+  background.setupMenus();
+  const id = "tdm-push-cloud";
+  const menu = background.menus.find(x => x.id === id);
+  assert.equal(menu.parentId, "tdm-root");
+  assert.ok(menu.documentUrlPatterns.includes("*://pan.baidu.com/disk/main*"));
+  assert.ok(menu.documentUrlPatterns.includes("*://pan.quark.cn/*"));
+  assert.ok(!menu.documentUrlPatterns.includes("*://openapi.baidu.com/*"));
+  assert.ok(!menu.documentUrlPatterns.includes("<all_urls>"));
+
+  const pageUrl = "https://pan.baidu.com/disk/main#/folder";
+  const tab = { id: 2, url: pageUrl };
+  await background.handleMenuClick({ menuItemId: id, pageUrl, frameId: 1 }, tab);
+  await background.handleMenuClick({ menuItemId: id, pageUrl: "https://example.test/" }, tab);
+  assert.equal(background.tabMessages.length, 0);
+  await background.handleMenuClick({ menuItemId: id, pageUrl, linkUrl: "https://example.test/" }, tab);
+  const [[tabId, message, options]] = background.tabMessages;
+  assert.equal(tabId, 2);
+  assert.equal(message.type, "pushCloudSelection");
+  assert.equal(message.pageUrl, pageUrl);
+  assert.equal(options.frameId, 0);
+  assert.equal(background.posts.length, 0);
+
+  const missing = loadBackground(false, null);
+  await missing.handleMenuClick({ menuItemId: id, pageUrl }, tab);
+  assert.match(missing.notifications[0].message, /刷新/);
+});
+
 test("missing content scripts report a scan error instead of a successful empty list", async () => {
   const background = loadBackground(false, null);
   const result = await background.request({ type: "getResources", tabId: 123 });
@@ -114,4 +194,44 @@ test("resource scans include buffered network resources before the storage flush
   assert.equal(result.ok, true);
   assert.equal(result.merged.length, 1);
   assert.equal(result.merged[0].url, "https://example.test/file.bin");
+});
+
+test("automatically hands an observed GET redirect to the desktop before canceling the browser download", async () => {
+  const background = loadBackground(false, undefined, { ok: true, added: 1, results: [{ ok: true }] });
+  await background.capture({}, "GET", true);
+  assert.deepEqual(background.canceled, [14]);
+  assert.deepEqual(background.posts, [{ source: "browser-auto-capture", expected_size: 4096,
+    expected_mime: "application/zip", items: [{ url: "https://example.test/file",
+      filename: "file.zip", kind: "http" }] }]);
+});
+
+test("leaves browser downloads in place when the desktop declines or cannot launch", async () => {
+  for (const missingHost of [false, true]) {
+    const background = loadBackground(missingHost, undefined, { ok: true, added: 0, results: [{ ok: false }] });
+    await background.capture();
+    assert.deepEqual(background.canceled, []);
+    assert.equal(background.posts.length, missingHost ? 0 : 1);
+  }
+});
+
+test("leaves unknown methods, POST redirects, installers, private and flagged downloads with the browser", async () => {
+  const background = loadBackground(false, undefined, { ok: true, added: 1, results: [{ ok: true }] });
+  for (const [overrides, method, redirect] of [[{}, null], [{}, "POST", true],
+    [{ filename: "setup.exe" }], [{ incognito: true }], [{ danger: "file" }]]) {
+    await background.capture(overrides, method, redirect);
+  }
+  assert.deepEqual(background.posts, []);
+  assert.deepEqual(background.canceled, []);
+});
+
+test("download capture follows optional permissions without reloading the extension", async () => {
+  const background = loadBackground(false, undefined, { ok: true, added: 1, results: [{ ok: true }] }, false);
+  await background.capture();
+  assert.equal(background.posts.length, 0);
+  background.setCapturePermission(true);
+  await background.capture();
+  assert.deepEqual(background.canceled, [14]);
+  background.setCapturePermission(false);
+  await background.capture();
+  assert.equal(background.posts.length, 1);
 });

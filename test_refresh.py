@@ -1,4 +1,5 @@
 """HF renewal and manual URL replacement against a local HTTP server."""
+import json
 from pathlib import Path
 import subprocess
 import tempfile
@@ -213,12 +214,41 @@ class RefreshTests(unittest.TestCase):
 
     def test_restart_restores_identity_and_original_segment_layout(self):
         old = self.interrupted_task()
+        checkpoint = Path(old._meta_path())
+        legacy = json.loads(checkpoint.read_text(encoding="utf-8"))
+        del legacy["segments"]
+        checkpoint.write_text(json.dumps(legacy), encoding="utf-8")
         task = DownloadTask(self.base + "/new", self.temp.name, filename=old.filename, threads=8)
         self.run_task(task)
         self.assertEqual(task.state, "done", task.error)
         self.assertEqual(task.threads, 1)
         self.assertEqual(Path(task.final_path).read_bytes(), self.content)
         self.assertIn(("/new", "bytes=128-2047"), self.requests)
+
+    def test_restart_renews_expired_url_and_restores_dynamic_tail(self):
+        old = DownloadTask(self.base + "/old", self.temp.name, filename="file.bin", threads=2,
+                           source_url=self.base + "/origin")
+        old.final_path = str(Path(self.temp.name) / old.filename)
+        old.total = len(self.content)
+        old._etag = '"same"'
+        old._plan()
+        Path(old._part_path(0)).write_bytes(self.content[:128])
+        Path(old._part_path(1)).write_bytes(self.content[1024:])
+        old._segment_downloaded = {0: 128, 1: 1024}
+        old._active_ends = {0: 1023}
+        with patch("downloader.MIN_SPLIT_SIZE", 64):
+            self.assertEqual(old._split_active_segment(), (2, 576, 1023))
+        Path(old._part_path(2)).write_bytes(self.content[576:583])
+        self.expired = True
+
+        restored = DownloadTask(old.url, self.temp.name, filename=old.filename, threads=8)
+        self.run_task(restored)
+        self.assertEqual(restored.state, "done", restored.error)
+        self.assertEqual(restored._refresh_rounds, 1)
+        self.assertEqual(restored.threads, 2)
+        self.assertEqual(Path(restored.final_path).read_bytes(), self.content)
+        requests = {value for url, value in self.requests if url == "/new"}
+        self.assertEqual(requests, {"bytes=0-0", "bytes=128-575", "bytes=583-1023"})
 
     def test_restart_rejects_changed_file_before_writing_parts(self):
         old = self.interrupted_task()

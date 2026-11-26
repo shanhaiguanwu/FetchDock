@@ -13,6 +13,18 @@
       authorizedUntil = Date.now() + 120000;
     }
   }, true);
+  chrome.runtime.onMessage.addListener((msg, sender, respond) => {
+    if (msg?.type !== "pushCloudSelection" || sender.id !== chrome.runtime.id) return;
+    const button = document.querySelector('.pl-button-mode[data-mode="tdm"]');
+    if (msg.pageUrl !== location.href || !button || !window.TDMShared.isLinkSwiftPage(location.href)) {
+      respond({ ok: false, error: "网盘推送尚未就绪，请刷新页面或进入文件列表后重试。" });
+      return;
+    }
+    // This message comes from the browser menu; the button's synthetic click is untrusted.
+    authorizedUntil = Date.now() + 120000;
+    button.click();
+    respond({ ok: true });
+  });
   const reply = (id, value) => window.postMessage({ channel: "TDM_CLOUD_RESULT", id, ...value }, location.origin);
   window.addEventListener("message", event => {
     const msg = event.data;

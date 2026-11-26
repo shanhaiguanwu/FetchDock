@@ -1,5 +1,6 @@
 """FetchDock native host: fixed GUI launch and bounded cloud API requests."""
 import contextlib
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -12,6 +13,7 @@ import urllib.request
 
 HOST_NAME = "com.tdm.downloader"
 ROOT = Path(sys.executable if getattr(sys, "frozen", False) else __file__).resolve().parent
+WINDOWS_BROWSERS = {"edge": r"Microsoft\Edge", "chrome": r"Google\Chrome"}
 
 
 @contextlib.contextmanager
@@ -122,9 +124,20 @@ def serve(input_stream, output_stream):
     emit(result)
 
 
-def install(extension_ids):
+def unpacked_extension_id(path):
+    # Chromium hashes the raw Windows path (UTF-16LE) after uppercasing its drive.
+    value = str(path)
+    if len(value) >= 2 and value[1] == ":":
+        value = value[0].upper() + value[1:]
+    digest = hashlib.sha256(value.encode("utf-16-le", errors="surrogatepass")).hexdigest()[:32]
+    return digest.translate(str.maketrans("0123456789abcdef", "abcdefghijklmnop"))
+
+
+def install(extension_ids, browser=None):
     if os.name != "nt":
         raise SystemExit("当前安装器支持 Windows Chrome/Edge。")
+    if not extension_ids and (ROOT / "browser_ext" / "manifest.json").is_file():
+        extension_ids = [unpacked_extension_id(ROOT / "browser_ext")]
     if not extension_ids or any(not re.fullmatch("[a-p]{32}", value) for value in extension_ids):
         raise SystemExit("请提供扩展设置页显示的 32 位扩展 ID。")
     import winreg
@@ -147,16 +160,22 @@ def install(extension_ids):
     manifest = {"name": HOST_NAME, "description": "Start the local multi-thread downloader",
                 "path": str(launcher), "type": "stdio", "allowed_origins": sorted(origins)}
     manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
-    for browser in (r"Google\Chrome", r"Microsoft\Edge"):
+    browser_keys = (WINDOWS_BROWSERS[browser],) if browser else WINDOWS_BROWSERS.values()
+    for browser_key in browser_keys:
         with winreg.CreateKey(winreg.HKEY_CURRENT_USER,
-                              r"Software\%s\NativeMessagingHosts\%s" % (browser, HOST_NAME)) as key:
+                              r"Software\%s\NativeMessagingHosts\%s" % (browser_key, HOST_NAME)) as key:
             winreg.SetValueEx(key, "", 0, winreg.REG_SZ, str(manifest_path))
-    print("已为当前用户注册 Chrome/Edge 启动器，无需管理员权限。请重新加载扩展。")
+    print("已为当前用户注册浏览器启动器，无需管理员权限。")
 
 
 if __name__ == "__main__":
     if "--install" in sys.argv:
-        install(sys.argv[sys.argv.index("--install") + 1:])
+        import argparse
+        parser = argparse.ArgumentParser()
+        parser.add_argument("--install", nargs="*", metavar="EXTENSION_ID")
+        parser.add_argument("--browser", choices=WINDOWS_BROWSERS)
+        args = parser.parse_args()
+        install(args.install, browser=args.browser)
     else:
         if os.name == "nt":
             import msvcrt

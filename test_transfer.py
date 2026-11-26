@@ -37,10 +37,30 @@ class TransferTests(unittest.TestCase):
                 patch.object(native_host.sys, "frozen", True, create=True), \
                 patch.object(native_host.sys, "executable", str(Path(directory) / "FetchDockNative.exe")), \
                 patch("winreg.CreateKey"), patch("winreg.SetValueEx") as register:
+            (Path(directory) / "browser_ext").mkdir()
+            (Path(directory) / "browser_ext/manifest.json").write_text("{}", encoding="utf-8")
             native_host.install(["a" * 32])
+            native_host.install([])
             manifest = json.loads((Path(directory) / ".native-host" / "com.tdm.downloader.json").read_text(encoding="utf-8"))
             self.assertEqual(manifest["path"], str(Path(directory) / "FetchDockNative.exe"))
-            self.assertEqual(register.call_count, 2)
+            extension_id = native_host.unpacked_extension_id(Path(directory) / "browser_ext")
+            self.assertIn("chrome-extension://%s/" % extension_id, manifest["allowed_origins"])
+            self.assertIn("chrome-extension://%s/" % ("a" * 32), manifest["allowed_origins"])
+            self.assertEqual(register.call_count, 4)
+
+    def test_unpacked_extension_id_uses_windows_chromium_path(self):
+        self.assertEqual(native_host.unpacked_extension_id(r"d:\Program Files\FetchDock\browser_ext"),
+                         "jmnalidblideabdljcdhdeclfeinbjid")
+
+    def test_install_can_register_each_browser_separately(self):
+        for browser, key in (("edge", r"Microsoft\Edge"), ("chrome", r"Google\Chrome")):
+            with self.subTest(browser=browser), tempfile.TemporaryDirectory() as directory, \
+                    patch.object(native_host, "ROOT", Path(directory)), \
+                    patch("winreg.CreateKey") as create, patch("winreg.SetValueEx"):
+                native_host.install(["a" * 32], browser=browser)
+                self.assertEqual(create.call_count, 1)
+                self.assertEqual(create.call_args.args[1],
+                                 r"Software\%s\NativeMessagingHosts\com.tdm.downloader" % key)
 
     def test_headers_are_validated_without_destroying_credentials(self):
         item = normalize_item({"url": "https://example.com/a", "headers": {
@@ -60,6 +80,8 @@ class TransferTests(unittest.TestCase):
     def test_bridge_queue_and_batch_limit(self):
         app = object.__new__(DownloaderApp)
         app._bridge_queue = queue.Queue()
+        app._update_lock = threading.Lock()
+        app._applying_update = False
         payload = {"skip_check": True, "items": [
             {"url": "https://example.com/a?token=fake", "filename": "文件.m3u8",
              "kind": "http", "headers": {"Cookie": "session=fake", "User-Agent": "PanUA"}},
@@ -73,6 +95,62 @@ class TransferTests(unittest.TestCase):
         result = app._bridge_on_add({"items": [payload["items"][0]] * 51})
         self.assertFalse(result["ok"])
         self.assertTrue(app._bridge_queue.empty())
+
+    def test_auto_capture_waits_for_desktop_and_discards_browser_credentials(self):
+        app = object.__new__(DownloaderApp)
+        app._bridge_queue = queue.Queue()
+        app._update_lock = threading.Lock()
+        app._applying_update = False
+        payload = {"source": "browser-auto-capture", "expected_size": 4,
+                   "expected_mime": "application/zip", "items": [
+                       {"url": "https://example.test/archive", "filename": "test.zip", "cookie": "private"}]}
+        result = []
+        with patch.object(app, "_bridge_precheck", return_value=(True, {})) as probe:
+            worker = threading.Thread(target=lambda: result.append(app._bridge_on_add(payload)), daemon=True)
+            worker.start()
+            item = app._bridge_queue.get(timeout=2)
+            self.assertEqual(result, [])
+            self.assertEqual(item["extra_headers"], {"Accept-Encoding": "identity"})
+            item["capture_ack"].set_result(True)
+            worker.join(timeout=2)
+        self.assertEqual(result[0]["added"], 1)
+        self.assertEqual(probe.call_args.kwargs["expected"], (4, "application/zip"))
+        with patch.object(app, "_bridge_precheck", return_value=(False, {})):
+            self.assertEqual(app._bridge_on_add(payload)["added"], 0)
+        self.assertTrue(app._bridge_queue.empty())
+
+    def test_auto_capture_precheck_matches_the_browser_file(self):
+        app = object.__new__(DownloaderApp)
+        app._bridge_proxy_cache = "direct"
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                self.send_response(206)
+                self.send_header("Content-Type", "text/html" if self.path == "/login" else "application/zip")
+                self.send_header("Content-Range", "bytes 1-1/4" if self.path == "/wrong-range" else "bytes 0-0/4")
+                self.send_header("Content-Length", "1")
+                self.end_headers()
+                self.wfile.write(b"x")
+
+        with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+            worker = threading.Thread(target=server.serve_forever, daemon=True)
+            worker.start()
+            base = "http://127.0.0.1:%d" % server.server_port
+            try:
+                for path, expected, accepted in [
+                    ("/file", (4, "application/zip"), True),
+                    ("/file", (5, "application/zip"), False),
+                    ("/login", (4, "text/html"), False),
+                    ("/wrong-range", (4, "application/zip"), False),
+                ]:
+                    with self.subTest(path=path, expected=expected):
+                        self.assertEqual(app._bridge_precheck(base + path, {}, expected)[0], accepted)
+            finally:
+                server.shutdown()
+                worker.join(timeout=2)
 
     def test_http_probe_and_parts_keep_headers_and_range(self):
         content = b"local-test-content" * 20000

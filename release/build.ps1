@@ -6,6 +6,10 @@ $ErrorActionPreference = 'Stop'
 $env:PYTHONIOENCODING = 'utf-8'
 $projectRoot = Split-Path $PSScriptRoot -Parent
 Set-Location -LiteralPath $projectRoot
+$version = (Get-Content -LiteralPath 'package.json' -Raw | ConvertFrom-Json).version
+$pythonVersion = & $Python -c 'from app_version import VERSION; print(VERSION)'
+$extensionVersion = (Get-Content -LiteralPath 'browser_ext\manifest.json' -Raw | ConvertFrom-Json).version
+if ($version -ne $pythonVersion -or $version -ne $extensionVersion) { throw 'Desktop and extension versions must match' }
 & $Python -m PyInstaller --noconfirm --clean --distpath .publish\dist --workpath .publish\work release\FetchDock.spec
 if ($LASTEXITCODE -ne 0) { throw 'PyInstaller failed' }
 $stage = Join-Path $projectRoot '.publish\dist\FetchDock'
@@ -28,7 +32,7 @@ foreach ($license in $additionalLicenses) {
     New-Item -ItemType Directory -Path $licenseDir -Force | Out-Null
     Copy-Item -LiteralPath $license.path -Destination $licenseDir -Force
 }
-& $Iscc release\FetchDock.iss
+& $Iscc "/DAppVersion=$version" release\FetchDock.iss
 if ($LASTEXITCODE -ne 0) { throw 'Inno Setup failed' }
-Compress-Archive -Path "$stage\*" -DestinationPath '.publish\artifacts\FetchDock-2.0.2-windows-x64-portable.zip' -Force
+Compress-Archive -Path "$stage\*" -DestinationPath ".publish\artifacts\FetchDock-$version-windows-x64-portable.zip" -Force
 Write-Output 'Installer and portable archive are in .publish\artifacts.'

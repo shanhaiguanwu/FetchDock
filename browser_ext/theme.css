@@ -1,0 +1,81 @@
+:root {
+  --background: #242424;
+  --foreground: #fffff0;
+  --control-radius: 9px;
+  --panel-radius: 15px;
+  color-scheme: dark;
+}
+
+:root[data-theme="light"] {
+  --background: #fffff0;
+  --foreground: #242424;
+  color-scheme: light;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  background: var(--background);
+  color: var(--foreground);
+  font: 14px/1.55 "Microsoft YaHei", "Segoe UI", system-ui, sans-serif;
+}
+
+::selection { color: var(--background); background: var(--foreground); }
+::-webkit-scrollbar { width: 12px; height: 12px; }
+::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: var(--background); }
+::-webkit-scrollbar-thumb {
+  background: var(--foreground);
+  border: 3px solid var(--background);
+  border-radius: var(--control-radius);
+}
+
+:where(button, input) {
+  color: var(--foreground);
+  background: var(--background);
+  font: inherit;
+  border: 1px solid var(--foreground);
+  border-radius: var(--control-radius);
+}
+
+:where(button) { cursor: pointer; padding: 7px 13px; }
+:where(button):hover:not(:disabled), .primary {
+  color: var(--background);
+  background: var(--foreground);
+}
+.primary:hover:not(:disabled) {
+  color: var(--foreground);
+  background: var(--background);
+}
+:where(button):disabled { cursor: default; border-style: dashed; }
+
+:where(button, input, a):focus-visible {
+  outline: 2px solid var(--foreground);
+  outline-offset: 2px;
+}
+
+:where(input:not([type="checkbox"])) { padding: 8px 11px; }
+::placeholder { color: var(--foreground); opacity: 1; }
+input[type="search"]::-webkit-search-cancel-button { appearance: none; }
+
+input[type="checkbox"] {
+  appearance: none;
+  display: grid;
+  place-content: center;
+  flex: none;
+  width: 17px;
+  height: 17px;
+  margin: 3px 0 0;
+  border-radius: 5px;
+  cursor: pointer;
+}
+input[type="checkbox"]:checked { background: var(--foreground); }
+input[type="checkbox"]:checked::after {
+  content: "";
+  width: 8px;
+  height: 5px;
+  border: solid var(--background);
+  border-width: 0 0 2px 2px;
+  transform: translateY(-1px) rotate(-45deg);
+}
+input[type="checkbox"]:disabled { cursor: default; border-style: dashed; }

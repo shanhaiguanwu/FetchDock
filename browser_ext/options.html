@@ -3,30 +3,30 @@
 <head>
 <meta charset="utf-8">
 <title>FetchDock 下载助手 · 设置</title>
-<style>
-  body {
-    font-family: "Microsoft YaHei", "Segoe UI", system-ui, sans-serif;
-    font-size: 14px; color: #26303f; background: #f5f7fb;
-    margin: 0; padding: 20px;
-  }
-  .card {
-    background: #fff; border: 1px solid #e3e8f2; border-radius: 12px;
-    padding: 18px 20px; max-width: 560px;
-  }
-  h1 { font-size: 16px; margin: 0 0 4px; }
-  .sub { color: #7a8698; font-size: 12.5px; margin-bottom: 16px; }
-  .opt { margin: 14px 0; line-height: 1.6; }
-  .opt label { display: flex; gap: 10px; align-items: flex-start; cursor: pointer; }
-  .opt input[type="checkbox"] { margin-top: 3px; width: 16px; height: 16px; accent-color: #2f6ff5; }
-  .opt .desc { color: #7a8698; font-size: 12.5px; }
-  #saved { color: #1a7f45; margin-left: 10px; font-size: 12.5px; visibility: hidden; }
-</style>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="theme.css">
+<link rel="stylesheet" href="options.css">
 </head>
 <body>
-<div class="card">
-  <h1>FetchDock 下载助手 · 设置</h1>
+<main class="options">
+  <header>
+    <h1>FetchDock 扩展设置</h1>
+    <button id="theme-toggle" type="button" disabled>切换到象牙白</button>
+  </header>
   <div class="sub">修改后自动保存，立即生效。</div>
   <p>已内置 LinkSwift 网盘适配。停用旧用户脚本并刷新网盘页面后，可直接勾选文件推送，无需脚本管理器。</p>
+  <p>安装包版由桌面程序统一更新。首次升级到 2.0.2 请重新加载一次扩展；以后本地文件和桌面端版本一致时，扩展会自动重载。已有网页可能仍需刷新。</p>
+
+  <div class="opt">
+    <label>
+      <input type="checkbox" id="capture-downloads" disabled>
+      <span>
+        <b>自动接管浏览器下载</b><br>
+        <span class="desc">将可直接下载的压缩包、模型、文档和媒体保存到 FetchDock 的下载目录。桌面端无法接收时由浏览器继续。</span>
+      </span>
+    </label>
+    <span id="capture-status" role="status"></span>
+  </div>
 
   <div class="opt">
     <label>
@@ -56,15 +56,16 @@
   </div>
   <div class="opt">
     <label><input type="checkbox" id="auto-start"><span><b>提交任务时自动启动下载器</b><br>
-      <span class="desc">首次在下载器目录执行下方命令注册本机启动器，无需管理员权限。支持 Windows Chrome/Edge。</span></span></label>
-    <p>一次性安装命令（在下载器目录的终端执行）：</p>
-    <input id="install-command" readonly aria-label="启动器安装命令" style="width:100%;box-sizing:border-box">
+      <span class="desc">Windows 安装包可注册 Edge / Chrome 启动器。源码版或便携版可执行下方命令注册。</span></span></label>
+    <p>源码版（在下载器目录的终端执行）：</p>
+    <input id="install-command" readonly aria-label="启动器安装命令">
     <p>安装包版（默认安装目录，在 PowerShell 执行；自定义安装位置时请替换路径）：</p>
-    <input id="install-command-packaged" readonly aria-label="安装包版启动器命令" style="width:100%;box-sizing:border-box">
-    <p><button id="start-downloader">启动 / 连接下载器</button> <span id="launch-status" role="status"></span></p>
+    <input id="install-command-packaged" readonly aria-label="安装包版启动器命令">
+    <p><button id="start-downloader" class="primary">启动 / 连接下载器</button> <span id="launch-status" role="status"></span></p>
   </div>
-</div>
+</main>
 
+<script src="theme.js"></script>
 <script src="options.js"></script>
 </body>
 </html>

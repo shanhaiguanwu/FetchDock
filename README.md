@@ -4,26 +4,29 @@
 
 本机多线程下载器与网盘浏览器助手。扩展已整合 LinkSwift 的网盘适配：在网页勾选文件后点击推送，即可启动桌面下载器、获取直链并添加任务，**无需篡改猴或脚本猫**。
 
-公开版本 **2.0.2** 支持 Windows x64 与 Edge/Chrome，本地桥接仅监听 `127.0.0.1`。
+当前源码版本为 **2.0.4**，支持 Windows x64 与 Edge/Chrome，本地桥接仅监听 `127.0.0.1`。
 
 ## 功能
 
-- HTTP/HTTPS 多线程分块下载、断点续传、暂停与排队、限速和代理。
+- HTTP/HTTPS 多线程分块下载、断点续传、暂停与排队、限速和代理。空闲线程可接手较慢分片的未下载尾段，拆分后的区间会随断点记录保存。
 - HLS/DASH 下载；加密 HLS 可选安装 pycryptodome；转封装可选安装 ffmpeg。
 - 视频站点下载可选使用 PATH 或本项目 bin/ 中的 yt-dlp 和 ffmpeg。
 - 网盘适配保留百度、阿里、移动、天翼、迅雷、光鸭、夸克、UC、123 的页面取链逻辑。
 - 网页资源抓取与右键下载；离线时自动启动下载器，再添加任务。
+- Edge / Chrome 扩展可在授权后接管常见的 HTTP(S) 文件下载，桌面端确认接收后才取消浏览器任务。
 - 下载请求头传递、每批最多 50 项拆包、逐项结果检查和日志脱敏。
 
 九个平台的选中文件读取已通过 Vue/React DOM 固件验证，百度的完整取链与推送链路已通过模拟 API 验证。真实账号、平台当前接口及风控行为尚未逐一实测；这不等于九个平台均已通过在线验收。
 
 ## 下载安装
 
-- **普通安装版**：下载 EXE，或解压安装 ZIP 后运行其中的 EXE。默认按当前用户安装，从开始菜单启动。
+- **普通安装版**：运行安装 EXE。2.0.4 安装器默认使用 `D:\Program Files\FetchDock`，升级时沿用既有安装目录。可选择已检测到的 Edge 或 Chrome，安装器会注册启动器并打开扩展管理页。
 - **便携版**：完整解压便携 ZIP，直接运行 `FetchDock.exe`。两个版本都把设置和未完成任务保存在 `%APPDATA%\tdm_downloader`。
-- **浏览器扩展**：桌面包已包含 `browser_ext`。也可使用独立扩展 ZIP。两种方式都要在浏览器手动加载扩展，并按桌面程序所在路径注册启动器。
+- **浏览器扩展**：首次使用时，在扩展管理页加载桌面包中的整个 `browser_ext` 文件夹。使用独立扩展 ZIP 时，选择解压后含 `manifest.json` 的文件夹。
 
-[公开下载与校验](https://github.com/shanhaiguanwu/shanhaiguanwu.github.io/releases/tag/FetchDock-v2.0.2) · [安装及扩展接入](release/INSTALL.md) · [Windows 打包](release/BUILD.md) · [2.0.2 更新记录](release/RELEASE-2.0.2.md) · [2.0.2 验证记录](release/VERIFICATION-2.0.2.md)
+[GitHub Releases](https://github.com/shanhaiguanwu/Codex_workspace/releases) · [2.0.2 公开下载与校验](https://github.com/shanhaiguanwu/shanhaiguanwu.github.io/releases/tag/FetchDock-v2.0.2) · [安装及扩展接入](release/INSTALL.md) · [Windows 打包](release/BUILD.md)
+
+[2.0.4 更新记录](release/RELEASE-2.0.4.md) · [2.0.2 更新记录](release/RELEASE-2.0.2.md) · [2.0.2 验证记录](release/VERIFICATION-2.0.2.md)
 
 ## 从源码运行
 
@@ -37,14 +40,14 @@
    ```
 
 3. Edge 地址栏输入 `edge://extensions/`（Chrome 使用 `chrome://extensions/`），开启开发人员模式，加载解压缩扩展，选择本项目 **browser_ext/** 文件夹。
-4. 打开 **FetchDock 下载助手 → 扩展选项**，复制显示的一次性命令，在本项目目录执行：
+4. 在本项目目录注册一次本机通信宿主：
 
    ```powershell
-   python native_host.py --install 这里替换为扩展的32位ID
+   python native_host.py --install
    ```
 
    启动器注册在当前用户级，无需管理员权限。同一扩展 ID 的 Edge/Chrome 可共用；移动项目目录或更换 Python 后重新注册。
-5. 刷新网盘页面。若之前安装了独立 LinkSwift 用户脚本，停用那份旧脚本，使用扩展内置版本。脚本管理器本身无需用于 FetchDock。
+5. 在扩展选项打开“自动接管浏览器下载”并授权即可启用。刷新网盘页面；若之前安装了独立 LinkSwift 用户脚本，停用旧脚本并使用扩展内置版本。
 
 从仓库获取源码：
 
@@ -58,7 +61,7 @@ python gui.py
 
 ## 日常使用
 
-1. 在支持的网盘网页中勾选文件，点击“下载助手 → 推送到多线程下载器”。
+1. 在支持的网盘网页中勾选文件，点击“下载助手 → 推送到多线程下载器”，或在页面空白处右键，选择“多线程下载器 → 推送选中的网盘文件”。
 2. 扩展先确认或启动 FetchDock，再获取直链并提交任务。
 3. 在桌面窗口查看进度；并行数已满时自动排队。
 
@@ -71,7 +74,7 @@ python gui.py
 ```powershell
 npm ci                     # 仅开发测试需要，固定 jsdom 开发依赖
 npm test                   # 浏览器逻辑、集成 DOM 与选择项固件
-python -m unittest -v test_transfer test_cloud_request test_media test_refresh
+python -m unittest -v test_transfer test_cloud_request test_media test_updater test_refresh
 python smoke_test.py       # 完整本地下载/队列/续链/代理冒烟
 python segment_test.py
 python tools/build_cloud.py --check
@@ -121,7 +124,7 @@ FetchDock/
 - 未完成任务保存在 `%APPDATA%/tdm_downloader/tasks.json`；断点元数据也可能保存原始 URL。它们未加密，请勿原样分享或提交仓库。
 - 不上传 .native-host、node_modules、缓存、下载文件和本机账号设置；.native-host 在每台机器上注册时生成。
 - API 会话令牌只在页面内存中缓存；扩展仅持久化非敏感外观设置。浏览器原有 Cookie 仍由浏览器保存。
-- 公开 2.0.2 使用手动更新。更新桌面程序或扩展后，在扩展管理页重新加载扩展，再刷新原网页。
+- 2.0.4 安装版可自动检查更新，空闲时在原目录安装，再自动重载扩展。从不支持自动重载的旧版升级时，需先手动重载扩展一次。源码版更新后需重新加载扩展并刷新网页。
 - HF 自动续链：添加 `https://huggingface.co/用户/仓库/resolve/版本/文件路径` 或对应 `blob` 文件页地址即可；也支持 datasets/spaces 文件地址。程序保留原版本和路径，签名地址过期后自动重新取链并沿用原任务、分片，重启后仍可恢复，无需配置续链命令。
 - 普通下载入口自动续链：给出的下载链接若通过 HTTP 跳转到临时地址，程序会保存最初入口。临时地址过期后重新访问最初链接，校验服务器返回的新地址，并从已有分片继续；入口也保存在任务和断点元数据中。新地址必须实际响应正确的 Range 区间，仅声明 `Accept-Ranges` 不会被当作可续传。
 - 已配置的续链命令优先使用；未返回有效地址时再尝试原始入口。只有临时直链、缺少原始入口记录的旧任务无法反推出来源，可在“更换下载地址”中补充最初的入口，验证通过后继续下载并保存该入口。

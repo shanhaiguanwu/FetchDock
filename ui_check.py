@@ -14,7 +14,7 @@ from unittest.mock import patch
 
 import gui
 from downloader import DownloadTask
-from ui_theme import COLORS
+from ui_theme import PALETTES
 
 
 ROOT = Path(__file__).resolve().parent
@@ -27,14 +27,18 @@ def capture(app, path):
     except ImportError:
         print("Screenshot skipped: optional Pillow is not installed")
         return
-    app.lift()
-    app.attributes("-topmost", True)
     app.update()
-    time.sleep(0.15)
-    ImageGrab.grab(bbox=(app.winfo_rootx(), app.winfo_rooty(),
-                        app.winfo_rootx() + app.winfo_width(),
-                        app.winfo_rooty() + app.winfo_height())).save(path)
-    app.attributes("-topmost", False)
+    if os.name == "nt":
+        ImageGrab.grab(window=int(app.wm_frame(), 0)).save(path)
+    else:
+        app.lift()
+        app.attributes("-topmost", True)
+        app.update()
+        time.sleep(0.15)
+        ImageGrab.grab(bbox=(app.winfo_rootx(), app.winfo_rooty(),
+                            app.winfo_rootx() + app.winfo_width(),
+                            app.winfo_rooty() + app.winfo_height())).save(path)
+        app.attributes("-topmost", False)
 
 
 def check_refresh(app, output_dir):
@@ -86,34 +90,37 @@ def check_refresh(app, output_dir):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--before", action="store_true")
+    parser.add_argument("--output-dir", type=Path, default=ROOT / ".hallmark")
     args = parser.parse_args()
+    args.output_dir.mkdir(parents=True, exist_ok=True)
     module = gui
     if args.before:
         spec = importlib.util.spec_from_file_location("old_gui", ROOT / ".hallmark/before/gui.py")
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
-    with tempfile.TemporaryDirectory(prefix="ui-check-", dir=ROOT / ".hallmark") as temp:
+    with tempfile.TemporaryDirectory(prefix="ui-check-", dir=args.output_dir) as temp:
         module.APP_DATA_DIR = temp
         module.CONFIG_PATH = os.path.join(temp, "settings.json")
         module.TASKS_PATH = os.path.join(temp, "tasks.json")
-        module.load_config = lambda: {"browser_bridge": False, "dir": r"D:\Downloads"}
+        module.save_config({"browser_bridge": False, "dir": r"D:\Downloads", "theme": ["invalid"]})
         app = module.DownloaderApp()
         errors = []
         app.report_callback_exception = lambda *error: errors.append(str(error[1]))
         try:
             app.update()
             if args.before:
-                capture(app, ROOT / ".hallmark/before.png")
+                capture(app, args.output_dir / "before.png")
                 print("Captured original native UI")
                 return
 
             assert app.empty_panel.winfo_ismapped(), "Empty state is missing"
             assert app._app_icon.width() == 256, "Application icon was not loaded"
-            assert all(COLORS[key] == "#000000" for key in ("paper", "surface", "panel", "dark"))
+            assert app.theme_mode == "dark"
+            assert app.cget("background") == PALETTES["dark"][0]
             assert app.settings_canvas.yview()[0] == 0, "Settings scrolled on startup"
             assert app.pause_button.instate(["disabled"])
             assert app.resume_button.instate(["disabled"])
-            capture(app, ROOT / ".hallmark/after-empty.png")
+            capture(app, args.output_dir / "浅黑-空队列.png")
 
             # Fixture data is for layout inspection only; no task starts.
             app._try_start_queued = lambda: None
@@ -160,7 +167,25 @@ def main():
                 assert "1 / 8" in app.segment_heading_var.get()
                 first._segment_downloaded[0] = original
                 app._update_progress(time.time())
-            capture(app, ROOT / ".hallmark/after-tasks.png")
+            capture(app, args.output_dir / "浅黑-下载队列.png")
+
+            typed_url = "https://example.invalid/unsaved.zip"
+            app.url_var.set(typed_url)
+            selected = app.tree.selection()
+            app._toggle_theme()
+            app.update()
+            light_bg, light_fg = PALETTES["light"]
+            assert app.cget("background") == app.settings_canvas.cget("background") == light_bg
+            assert app.log_text.cget("foreground") == light_fg
+            assert app.segment_canvas.cget("background") == light_bg
+            assert app.tree.selection() == selected and app.url_var.get() == typed_url
+            assert app.percent_var.get() == "62.8%"
+            assert module.load_config()["theme"] == "light"
+            assert module.load_config()["dir"] == r"D:\Downloads"
+            capture(app, args.output_dir / "象牙白-下载队列.png")
+            app._toggle_theme()
+            app.update()
+            assert app.theme_mode == module.load_config()["theme"] == "dark"
 
             first = app.tasks[0]
             original_parts = first._segments, first._segment_downloaded
@@ -196,7 +221,7 @@ def main():
                     assert app.log_button.winfo_rooty() + app.log_button.winfo_height() < app.winfo_rooty() + app.winfo_height()
                     assert app.settings_canvas.yview()[1] <= 1
                     if geometry == "1040x740" and expanded:
-                        capture(app, ROOT / ".hallmark/after-compact.png")
+                        capture(app, args.output_dir / "浅黑-紧凑模式.png")
 
             app._append_log("界面检查：日志展开与清空。")
             app._clear_log()

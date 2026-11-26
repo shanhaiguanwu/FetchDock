@@ -163,7 +163,7 @@ async function main() {
     };
     const batches = [];
     const sandbox = { chrome, importScripts() {}, URL, TextEncoder, AbortController, setTimeout, clearTimeout,
-      TDMShared: S, TDMClient: require('./browser_ext/tdm-client'), TDMCloud: { attach() {} },
+      TDMShared: S, TDMClient: require('./browser_ext/tdm-client'), TDMCloud: { attach() {} }, TDMAutoUpdate: { attach() {} },
       async fetch(url, options) {
         if (new URL(url).port !== String(port)) throw new Error('isolated test bridge only');
         if (options.method === 'POST') batches.push(JSON.parse(options.body).items.length);
