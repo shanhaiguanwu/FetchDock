@@ -22,6 +22,138 @@
   var GROUP_ORDER = ["stream", "video", "audio", "image", "archive",
     "doc", "app", "model", "file"];
 
+  // ---- 下载器任务面板：轮询 /tasks，操作走 /action ----
+  var TASK_POLL_MS = 2000;
+  var taskTimer = 0;
+  var taskBusy = false;
+  var tasksVisible = true;
+  var STATE_LABEL = { idle: "等待", probing: "探测中", running: "下载中", paused: "已暂停",
+    merging: "合并中", done: "已完成", error: "出错", expired: "已过期", cancelled: "已取消",
+    queued: "排队中" };
+
+  function initTaskPanel() {
+    $("tasks-toggle").addEventListener("click", function () {
+      tasksVisible = !tasksVisible;
+      this.textContent = tasksVisible ? "收起" : "展开";
+      this.setAttribute("aria-expanded", tasksVisible ? "true" : "false");
+      $("tasks-body").hidden = !tasksVisible;
+    });
+    $("tasks-refresh").addEventListener("click", pollTasks);
+    pollTasks();
+  }
+
+  function pollTasks() {
+    clearTimeout(taskTimer);
+    if (document.hidden) { taskTimer = setTimeout(pollTasks, TASK_POLL_MS); return; }
+    chrome.runtime.sendMessage({ type: "listTasks" }, function (resp) {
+      var panel = $("tasks-panel");
+      var body = $("tasks-body");
+      if (!resp || !resp.ok) {
+        // 下载器离线：保持面板隐藏（标题行的状态胶囊已经在提示）；其他错误显示原因
+        panel.hidden = !resp || resp.error === "bridge offline";
+        body.textContent = panel.hidden ? "" : "无法读取下载器任务：" + (resp.error || "");
+        $("tasks-count").textContent = "";
+        taskTimer = setTimeout(pollTasks, TASK_POLL_MS);
+        return;
+      }
+      var tasks = resp.tasks || [];
+      panel.hidden = false;
+      $("tasks-count").textContent = tasks.length ? tasks.length + " 项" : "";
+      renderTasks(tasks);
+      taskTimer = setTimeout(pollTasks, TASK_POLL_MS);
+    });
+  }
+
+  function renderTasks(tasks) {
+    var body = $("tasks-body");
+    body.innerHTML = "";
+    if (!tasks.length) {
+      var e = document.createElement("div");
+      e.className = "tasks-empty";
+      e.textContent = "下载器当前没有任务。";
+      body.appendChild(e);
+      return;
+    }
+    for (var i = 0; i < tasks.length; i++) body.appendChild(buildTaskRow(tasks[i]));
+  }
+
+  function buildTaskRow(t) {
+    var row = document.createElement("div");
+    row.className = "task-row state-" + (t.state || "");
+    row.dataset.id = t.id;
+
+    var info = document.createElement("div");
+    info.className = "task-info";
+    var name = document.createElement("div");
+    name.className = "task-name";
+    name.textContent = t.name || "（未命名）";
+    name.title = t.name || "";
+    var bar = document.createElement("div");
+    bar.className = "task-bar";
+    var fill = document.createElement("div");
+    fill.className = "task-bar-fill";
+    fill.style.width = Math.round((t.progress || 0) * 100) + "%";
+    bar.appendChild(fill);
+    var meta = document.createElement("div");
+    meta.className = "task-meta";
+    meta.textContent = (STATE_LABEL[t.state] || t.state || "") +
+      (t.total ? " · " + S.formatSize(t.downloaded || 0) + " / " + S.formatSize(t.total) :
+        (t.downloaded ? " · " + S.formatSize(t.downloaded) : "")) +
+      (t.speed && t.state === "running" ? " · " + S.formatSize(t.speed) + "/s" : "");
+    info.appendChild(name);
+    info.appendChild(bar);
+    info.appendChild(meta);
+    if (t.error) {
+      var err = document.createElement("div");
+      err.className = "task-error";
+      err.textContent = t.error;
+      info.appendChild(err);
+    }
+
+    var ops = document.createElement("div");
+    ops.className = "task-ops";
+    var canPause = t.state === "running" || t.state === "probing";
+    var canResume = t.state === "paused" || t.state === "error" || t.state === "expired";
+    if (canPause) ops.appendChild(taskButton("暂停", "pause", t.id));
+    if (canResume) ops.appendChild(taskButton("继续", "resume", t.id, true));
+    if (canPause || canResume) ops.appendChild(taskButton("取消", "cancel", t.id));
+    if (t.state === "done") ops.appendChild(taskButton("打开", "open", t.id));
+
+    row.appendChild(info);
+    row.appendChild(ops);
+    return row;
+  }
+
+  function taskButton(label, action, id, primary) {
+    var b = document.createElement("button");
+    b.type = "button";
+    b.className = "btn-mini" + (primary ? " primary" : "");
+    b.textContent = label;
+    b.addEventListener("click", function () { runTaskAction(id, action, b); });
+    return b;
+  }
+
+  function runTaskAction(id, action, button) {
+    if (taskBusy) return;
+    taskBusy = true;
+    var old = button.textContent;
+    button.disabled = true;
+    button.textContent = "…";
+    chrome.runtime.sendMessage({ type: "taskAction", id: id, action: action }, function (resp) {
+      taskBusy = false;
+      button.disabled = false;
+      button.textContent = old;
+      if (chrome.runtime.lastError || !resp) {
+        setFooter("操作失败：扩展后台无响应。", "err");
+      } else if (resp.ok) {
+        setFooter(resp.message || "操作成功。", "ok");
+      } else {
+        setFooter("操作失败：" + (resp.error || ""), "err");
+      }
+      pollTasks();
+    });
+  }
+
   function init() {
     var m = location.search.match(/[?&]tab=(\d+)/);
     tabId = m ? parseInt(m[1], 10) : 0;
@@ -35,6 +167,7 @@
     $("reload").addEventListener("click", load);
     $("send").addEventListener("click", send);
     checkBridge();
+    initTaskPanel();
     load();
   }
 

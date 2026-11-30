@@ -9,7 +9,12 @@ Set-Location -LiteralPath $projectRoot
 $version = (Get-Content -LiteralPath 'package.json' -Raw | ConvertFrom-Json).version
 $pythonVersion = & $Python -c 'from app_version import VERSION; print(VERSION)'
 $extensionVersion = (Get-Content -LiteralPath 'browser_ext\manifest.json' -Raw | ConvertFrom-Json).version
-if ($version -ne $pythonVersion -or $version -ne $extensionVersion) { throw 'Desktop and extension versions must match' }
+$lockVersions = & $Python -c 'import json; d=json.load(open(''package-lock.json'')); print(d[''version'']); print(d[''packages''][''''][''version''])'
+if ($LASTEXITCODE -ne 0 -or $lockVersions.Count -ne 2 -or
+    $version -ne $pythonVersion -or $version -ne $extensionVersion -or
+    $version -ne $lockVersions[0] -or $version -ne $lockVersions[1]) {
+    throw 'Desktop, extension and npm versions must match'
+}
 & $Python -m PyInstaller --noconfirm --clean --distpath .publish\dist --workpath .publish\work release\FetchDock.spec
 if ($LASTEXITCODE -ne 0) { throw 'PyInstaller failed' }
 $stage = Join-Path $projectRoot '.publish\dist\FetchDock'

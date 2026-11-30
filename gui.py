@@ -24,9 +24,10 @@ from concurrent.futures import Future
 from pathlib import Path
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
+import secrets
 
 from downloader import (DownloadTask, make_command_refresh, http_open,
-                        DEFAULT_UA)
+                        DEFAULT_UA, sanitize_filename)
 from hls_downloader import HlsDownloader
 from dash_downloader import DashDownloader
 from video_downloader import VideoDownloader, is_video_url
@@ -34,6 +35,8 @@ from ui_theme import FONTS, PALETTES, THEME_LABELS, Scrollbar, TextPrompt, apply
 from transfer import normalize_item, redact_log
 from app_version import VERSION
 import updater
+import tls_backend
+from aria2_rpc import Aria2Service
 
 try:
     from browser_bridge import BrowserBridge
@@ -126,6 +129,13 @@ def human_eta(sec):
     return "%02d:%02d" % (m, s)
 
 
+class _PendingTask:
+    """aria2.addUri 已返回 GID、但主线程尚未注册任务时的占位（只读展示用）。"""
+
+    def __init__(self, gid, url, name):
+        self.id, self.url, self.name = gid, url, name
+
+
 def detect_kind(url):
     """根据 URL 后缀/域名自动判断下载类型。"""
     low = url.lower().split("#", 1)[0].split("?", 1)[0]
@@ -139,6 +149,8 @@ def detect_kind(url):
 
 
 class DownloaderApp(tk.Tk):
+    BRIDGE_ACTION_TIMEOUT = 8   # 扩展操作等待主线程执行的秒数
+
     def __init__(self):
         super().__init__()
         self.title("FetchDock · 多线程下载器")
@@ -166,8 +178,11 @@ class DownloaderApp(tk.Tk):
         self._last_task_save = 0.0
         self.bridge = None           # 浏览器桥接服务（可选）
         self._bridge_queue = queue.Queue()  # 扩展投递的任务（HTTP 线程 → 主线程）
+        self._bridge_action_queue = queue.Queue()  # 扩展发起的任务操作（HTTP 线程 → 主线程）
         self._bridge_proxy_cache = ""
         self._bridge_status_cache = {}
+        self._bridge_ids = {}         # id(task) -> 桥接任务 ID
+        self._bridge_tasks = {}       # 桥接任务 ID -> task
         self._update_lock = threading.Lock()
         self._applying_update = False
         self._update_events = queue.Queue()
@@ -190,6 +205,7 @@ class DownloaderApp(tk.Tk):
         self._restore_tasks()
         self.after(200, self._tick)
         self.protocol("WM_DELETE_WINDOW", self._on_close)
+        self._apply_tls_backend()      # 恢复上次的 TLS 指纹开关（依赖缺失时自动关回）
         self._start_bridge()
         self._refresh_proxy_hint()
         self._log_proxy_status()
@@ -309,6 +325,14 @@ class DownloaderApp(tk.Tk):
                   style="Small.TLabel").pack(anchor="w")
         ttk.Button(self.bridge_panel, text="安装说明",
                    command=self._show_bridge_help).pack(anchor="w", pady=(4, 0))
+        # 可选能力：TLS 指纹伪装（依赖 curl_cffi，默认关闭且不随发行包提供）
+        self.tls_var = tk.BooleanVar(value=bool(self._cfg.get("tls_impersonate", False)))
+        ttk.Checkbutton(self.bridge_panel, text="TLS 指纹伪装（需 curl_cffi）",
+                        variable=self.tls_var,
+                        command=self._on_tls_toggle).pack(anchor="w", pady=(6, 0))
+        self.tls_status_var = tk.StringVar(value="")
+        ttk.Label(self.bridge_panel, textvariable=self.tls_status_var, wraplength=225,
+                  style="Small.TLabel").pack(anchor="w")
 
         workspace = ttk.Frame(body)
         workspace.grid(row=0, column=1, sticky="nsew")
@@ -698,6 +722,11 @@ class DownloaderApp(tk.Tk):
 
     def _register_task(self, task, kind, rate, proxy="", restored=False, queued=False):
         self.tasks.append(task)
+        bridge_id = getattr(task, "_bridge_id_hint", None) or secrets.token_hex(6)
+        while bridge_id in self._bridge_tasks and not isinstance(self._bridge_tasks[bridge_id], _PendingTask):
+            bridge_id = secrets.token_hex(6)
+        self._bridge_ids[id(task)] = bridge_id
+        self._bridge_tasks[bridge_id] = task      # 替换 addUri 时登记的占位
         label = task.filename or os.path.basename(task.url)
         if restored:
             state = "已暂停"
@@ -968,8 +997,11 @@ class DownloaderApp(tk.Tk):
         except (TypeError, ValueError):
             port = None
         try:
+            rpc_origin = str(self._cfg.get("rpc_origin") or "") if self._cfg.get("rpc_secret") else ""
             self.bridge = BrowserBridge(port=port, on_add=self._bridge_on_add,
-                                        on_ping=lambda: {**self._bridge_status_cache, "download_capture": True})
+                                        on_ping=lambda: {**self._bridge_status_cache, "download_capture": True},
+                                        on_tasks=self._bridge_task_list, on_action=self._bridge_on_action,
+                                        on_rpc=self._on_rpc, rpc_origin=rpc_origin)
             self.bridge.start()
             self._cfg["bridge_port"] = self.bridge.port
             self.bridge_status_var.set("已开启（端口 %d）" % self.bridge.port)
@@ -988,6 +1020,24 @@ class DownloaderApp(tk.Tk):
                 b.stop()
             except Exception:
                 pass
+
+    def _apply_tls_backend(self):
+        """把界面开关同步到 tls_backend；依赖缺失时自动关回去并说明原因。"""
+        want = bool(self.tls_var.get())
+        if want and not tls_backend.set_enabled(True):
+            self.tls_var.set(False)
+            tls_backend.set_enabled(False)
+            self.tls_status_var.set("未安装 curl_cffi：pip install curl_cffi 后可启用")
+            return
+        tls_backend.set_enabled(want)
+        if want:
+            self.tls_status_var.set("已启用（指纹：%s）" % tls_backend.impersonate())
+        else:
+            self.tls_status_var.set("未启用（使用系统默认 TLS 指纹）")
+
+    def _on_tls_toggle(self):
+        self._apply_tls_backend()
+        self._save_settings()
 
     def _on_bridge_toggle(self):
         self._save_settings()
@@ -1011,6 +1061,174 @@ class DownloaderApp(tk.Tk):
             "详细步骤见该目录里的「安装说明.md」。"
             % os.path.join(os.path.dirname(os.path.abspath(__file__)),
                            "browser_ext"))
+
+    # -------------------- 桥接：任务快照与远程操作 --------------------
+
+    def _bridge_task_list(self):
+        """GET /tasks 的数据源（HTTP 线程调用）：只读、脱敏的任务快照。
+
+        不返回 URL（直链常带签名）、请求头或 Cookie；只给扩展展示与操作所需的最小字段。
+        """
+        snapshot = list(self.tasks)
+        rows = []
+        for bridge_id, pending in list(self._bridge_tasks.items()):
+            if isinstance(pending, _PendingTask):
+                rows.append({"id": bridge_id, "name": pending.name or os.path.basename(pending.url),
+                             "state": "queued", "kind": "http", "dir": "",
+                             "downloaded": 0, "total": None, "progress": 0.0, "speed": 0, "eta": None,
+                             "error": ""})
+        for task in snapshot:
+            bridge_id = self._bridge_ids.get(id(task))
+            if not bridge_id:
+                continue
+            try:
+                st = task.get_stats()
+            except Exception:
+                continue
+            rows.append({
+                "id": bridge_id,
+                "name": st.get("filename") or os.path.basename(st.get("url") or ""),
+                "state": st.get("state"),
+                "kind": self.task_options.get(id(task), {}).get("kind", "http"),
+                "dir": getattr(task, "output_dir", ""),
+                "downloaded": st.get("downloaded"),
+                "total": st.get("total"),
+                "progress": round(st.get("progress") or 0.0, 4),
+                "speed": st.get("speed"),
+                "eta": st.get("eta"),
+                "error": redact_log(st.get("error") or "") if st.get("error") else "",
+            })
+        return rows
+
+    # -------------------- aria2 兼容入口 --------------------
+
+    def _default_download_dir(self):
+        """仅主线程调用：读取界面上的下载目录。"""
+        out = self.dir_var.get().strip()
+        return out or os.path.join(os.path.expanduser("~"), "Downloads")
+
+    def _download_dir_for_bridge(self):
+        """任意线程调用：返回主线程最近一次 tick 缓存的下载目录。"""
+        return getattr(self, "_bridge_default_dir", None) or os.path.join(os.path.expanduser("~"), "Downloads")
+
+    def _rpc_service(self):
+        """懒构造 aria2 兼容服务；secret 变化时重建。"""
+        secret = str(self._cfg.get("rpc_secret") or "")
+        service = getattr(self, "_rpc", None)
+        if service is not None and service.secret == secret:
+            return service
+        service = Aria2Service(add_task=self._rpc_add_task, tasks=self._bridge_task_list,
+                               action=self._bridge_on_action,   # 投递到主线程执行并等待结果，不碰 Tk
+                               options=lambda: {},
+                               default_dir=self._download_dir_for_bridge(), secret=secret)
+        self._rpc = service
+        return service
+
+    def _on_rpc(self, raw):
+        """POST /jsonrpc（HTTP 线程调用）。查询/控制只需读快照或在主线程执行动作。"""
+        service = self._rpc_service()
+        return service.handle(raw)
+
+    def _rpc_add_task(self, url, headers, relative_dir, name):
+        """aria2.addUri：预分配任务 ID，投递到主线程，立即返回 GID。"""
+        if self._applying_update:
+            return None
+        target = self._download_dir_for_bridge()
+        if relative_dir:
+            candidate = os.path.normpath(os.path.join(target, *relative_dir))
+            base = os.path.normpath(target)
+            if not (candidate + os.sep).startswith(base + os.sep) or candidate == base:
+                return None
+            target = candidate
+        gid = secrets.token_hex(6)
+        while gid in self._bridge_tasks:
+            gid = secrets.token_hex(6)
+        # 先登记占位：aria2 语义要求 addUri 返回的 GID 立即可查，而任务要等主线程 tick 才真正注册
+        self._bridge_tasks[gid] = _PendingTask(gid, url, name or "")
+        item = normalize_item({"url": url, "filename": name or "", "headers": headers or {}, "kind": "http"})
+        item["output_dir"] = target
+        item["bridge_id"] = gid
+        with self._update_lock:
+            self._bridge_queue.put(item)
+        return gid
+
+    def _bridge_on_action(self, task_id, action):
+        """POST /action（HTTP 线程调用）：投递到主线程执行并等待结果。
+
+        Tk 对象只能在主线程触碰，所以这里只入队；主线程 _process_bridge_actions
+        执行后把结果放进 Future。超时或主线程繁忙时返回失败而不阻塞桥接线程。
+        """
+        if self._applying_update:
+            return {"ok": False, "error": "下载器正在更新，请稍后重试。"}
+        acknowledged = Future()
+        self._bridge_action_queue.put((task_id, action, acknowledged))
+        try:
+            return acknowledged.result(timeout=self.BRIDGE_ACTION_TIMEOUT)
+        except TimeoutError:
+            acknowledged.cancel()
+            return {"ok": False, "error": "桌面端繁忙，操作未在 %d 秒内完成" % self.BRIDGE_ACTION_TIMEOUT}
+        except Exception as exc:
+            return {"ok": False, "error": "操作失败：%s" % redact_log(str(exc))}
+
+    def _process_bridge_actions(self):
+        """主线程：执行扩展发起的任务操作。"""
+        action_queue = getattr(self, "_bridge_action_queue", None)
+        if action_queue is None:
+            return
+        while True:
+            try:
+                task_id, action, acknowledged = action_queue.get_nowait()
+            except queue.Empty:
+                return
+            if acknowledged.done():
+                continue
+            try:
+                acknowledged.set_result(self._apply_bridge_action(task_id, action))
+            except Exception as exc:
+                try:
+                    acknowledged.set_result({"ok": False, "error": "操作失败：%s" % redact_log(str(exc))})
+                except Exception:
+                    pass
+
+    def _apply_bridge_action(self, task_id, action):
+        task = self._bridge_tasks.get(task_id)
+        if task is None:
+            return {"ok": False, "error": "task not found"}
+        state = getattr(task, "state", None)
+        if action == "pause":
+            if state == "queued":
+                task.state = "paused"
+            elif state in ("running", "probing"):
+                task.pause()
+            else:
+                return {"ok": False, "error": "任务当前状态不能暂停"}
+            self._save_pending_tasks()
+            return {"ok": True, "message": "已暂停"}
+        if action == "resume":
+            if state == "queued":
+                if self._running_count() >= self.max_concurrent:
+                    return {"ok": False, "error": "并行任务已达上限"}
+                task.state = "idle"
+                task.start()
+            elif state in ("paused", "error", "expired"):
+                task.resume()
+            else:
+                return {"ok": False, "error": "任务当前状态不能继续"}
+            self._save_pending_tasks()
+            return {"ok": True, "message": "已继续"}
+        if action == "cancel":
+            if state not in ("queued", "running", "paused", "probing", "error", "expired"):
+                return {"ok": False, "error": "任务当前状态不能取消"}
+            task.cancel()
+            self._save_pending_tasks()
+            return {"ok": True, "message": "已取消"}
+        if action == "open":
+            path = getattr(task, "final_path", None)
+            if state != "done" or not path or not os.path.exists(path):
+                return {"ok": False, "error": "文件尚未生成"}
+            os.startfile(path)  # noqa
+            return {"ok": True, "message": "已打开"}
+        return {"ok": False, "error": "unsupported action"}
 
     def _bridge_on_add(self, payload):
         if payload.get("source") == "browser-auto-capture":
@@ -1157,10 +1375,13 @@ class DownloaderApp(tk.Tk):
             try:
                 url = str(it.get("url") or "")
                 kind = it.get("kind") or detect_kind(url)
-                task = self._make_task(url, out, threads, rate, kind,
-                                       filename=(it.get("filename") or None),
+                target = it.get("output_dir") or out   # aria2 RPC 可指定默认目录下的子目录
+                task = self._make_task(url, target, threads, rate, kind,
+                                       filename=sanitize_filename(it.get("filename")) or None,
                                        proxy=proxy,
                                        extra_headers=it.get("extra_headers"))
+                if it.get("bridge_id"):
+                    task._bridge_id_hint = it["bridge_id"]
                 if self._running_count() >= self.max_concurrent:
                     task.state = "queued"
                     self._register_task(task, kind, rate, proxy, queued=True)
@@ -1174,6 +1395,8 @@ class DownloaderApp(tk.Tk):
             except Exception as e:
                 if capture is not None:
                     capture.set_result(False)
+                if isinstance(it, dict) and it.get("bridge_id"):
+                    self._bridge_tasks.pop(it["bridge_id"], None)   # 拒绝的任务不留占位
                 self._log("来自浏览器的任务添加失败：%s（%s）"
                           % (it.get("url") if isinstance(it, dict) else it, e))
         if added:
@@ -1182,9 +1405,12 @@ class DownloaderApp(tk.Tk):
             capture.set_result(True)
 
     def _process_bridge_queue(self):
-        """处理扩展投递的任务队列 + 刷新桥接状态缓存（主线程）。"""
+        """处理扩展投递的任务/操作队列 + 刷新桥接状态缓存（主线程）。"""
+        self._process_bridge_actions()
         try:
             self._bridge_proxy_cache = self.proxy_var.get().strip()
+            # Tk 变量只能在主线程读取；HTTP 线程（桥接 / addUri）只能用这里缓存的值
+            self._bridge_default_dir = self._default_download_dir()
             self._bridge_status_cache = {
                 "tasks_total": len(self.tasks),
                 "tasks_running": self._running_count(),
@@ -1398,6 +1624,7 @@ class DownloaderApp(tk.Tk):
                 value = default
             variable.set(value)
         save_config({
+            **{key: self._cfg[key] for key in ("rpc_origin", "rpc_secret") if key in self._cfg},
             "theme": self.theme_mode,
             "dir": self.dir_var.get().strip(),
             "threads": self.threads_var.get(),
@@ -1406,6 +1633,7 @@ class DownloaderApp(tk.Tk):
             "max_tasks": self.max_tasks_var.get(),
             "refresh_cmd": self.refresh_cmd_var.get().strip(),
             "browser_bridge": bool(self.bridge_var.get()),
+            "tls_impersonate": bool(self.tls_var.get()),
             "bridge_port": (self.bridge.port if self.bridge
                             else self._cfg.get("bridge_port")),
         })

@@ -573,6 +573,37 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
 
+  // 任务快照与远程操作：仅接受扩展自身页面，复用同一个桥接门禁。
+  const isOwnPage = sender.id === chrome.runtime.id && sender.url &&
+    sender.url.startsWith(chrome.runtime.getURL(""));
+  if (msg.type === "listTasks") {
+    if (!isOwnPage) { sendResponse({ ok: false, error: "forbidden" }); return; }
+    (async () => {
+      const port = await findBridgePort();
+      if (!port) { sendResponse({ ok: false, error: "bridge offline" }); return; }
+      const data = await requestBridge("http://127.0.0.1:" + port + "/tasks", { timeout: 4000 });
+      sendResponse(data || { ok: false, error: "no data" });
+    })().catch(() => sendResponse({ ok: false, error: "bridge error" }));
+    return true;
+  }
+
+  if (msg.type === "taskAction") {
+    if (!isOwnPage || typeof msg.id !== "string" || !/^[0-9a-f]{6,32}$/.test(msg.id) ||
+        ["pause", "resume", "cancel", "open"].indexOf(msg.action) < 0) {
+      sendResponse({ ok: false, error: "bad request" });
+      return;
+    }
+    (async () => {
+      const port = await findBridgePort();
+      if (!port) { sendResponse({ ok: false, error: "bridge offline" }); return; }
+      const data = await requestBridge("http://127.0.0.1:" + port + "/action", {
+        method: "POST", timeout: 12000, body: JSON.stringify({ id: msg.id, action: msg.action })
+      });
+      sendResponse(data || { ok: false, error: "no data" });
+    })().catch(() => sendResponse({ ok: false, error: "bridge error" }));
+    return true;
+  }
+
   if (msg.type === "sendToDownloader") {
     (async () => {
       const data = await sendItems(msg.items || [], msg.referer || "",

@@ -2,17 +2,19 @@
 
 [返回项目目录](../README.md)
 
+已发布的 Windows 安装包与便携版见 [GitHub Releases](https://github.com/shanhaiguanwu/Codex_workspace/releases)。安装包已包含 Python、tkinter 与视频工具，默认安装到 `D:\Program Files\FetchDock`。安装时可从已检测到的 Edge / Chrome 中选择浏览器，自动注册启动器并打开扩展管理页。安装、私有仓库凭据与自动更新见 [release/INSTALL.md](release/INSTALL.md)。源码运行方式如下。
+
 本机多线程下载器与网盘浏览器助手。扩展已整合 LinkSwift 的网盘适配：在网页勾选文件后点击推送，即可启动桌面下载器、获取直链并添加任务，**无需篡改猴或脚本猫**。
 
-当前源码版本为 **2.0.4**，支持 Windows x64 与 Edge/Chrome，本地桥接仅监听 `127.0.0.1`。
+版本：**2.0.5**。运行方式：Windows 桌面程序 + Edge/Chrome 扩展；本地桥接仅监听 127.0.0.1。
 
 ## 功能
 
-- HTTP/HTTPS 多线程分块下载、断点续传、暂停与排队、限速和代理。空闲线程可接手较慢分片的未下载尾段，拆分后的区间会随断点记录保存。
+- HTTP/HTTPS 多线程分块下载、断点续传、暂停与排队、限速和代理。空闲线程可接手较慢分片的未下载尾段，拆分后的区间会随断点记录保存。所有分片直接按偏移写入预分配的单个 `*.tdm.part` 文件，下载完成后只做一次重命名：没有合并阶段，大文件不需要双倍磁盘空间；2.0.4 及更早版本遗留的 `.part.N` 分片会在续传前自动迁移。
 - HLS/DASH 下载；加密 HLS 可选安装 pycryptodome；转封装可选安装 ffmpeg。
 - 视频站点下载可选使用 PATH 或本项目 bin/ 中的 yt-dlp 和 ffmpeg。
 - 网盘适配保留百度、阿里、移动、天翼、迅雷、光鸭、夸克、UC、123 的页面取链逻辑。
-- 网页资源抓取与右键下载；离线时自动启动下载器，再添加任务。
+- 网页资源抓取与右键下载；离线时自动启动下载器，再添加任务。扩展还可查询和控制桌面下载任务。
 - Edge / Chrome 扩展可在授权后接管常见的 HTTP(S) 文件下载，桌面端确认接收后才取消浏览器任务。
 - 下载请求头传递、每批最多 50 项拆包、逐项结果检查和日志脱敏。
 
@@ -20,15 +22,15 @@
 
 ## 下载安装
 
-- **普通安装版**：运行安装 EXE。2.0.4 安装器默认使用 `D:\Program Files\FetchDock`，升级时沿用既有安装目录。可选择已检测到的 Edge 或 Chrome，安装器会注册启动器并打开扩展管理页。
-- **便携版**：完整解压便携 ZIP，直接运行 `FetchDock.exe`。两个版本都把设置和未完成任务保存在 `%APPDATA%\tdm_downloader`。
+- **普通安装版**：运行安装 EXE。升级时沿用既有安装目录，可选择已检测到的 Edge 或 Chrome。
+- **便携版**：完整解压便携 ZIP，直接运行 `FetchDock.exe`。设置和未完成任务保存在 `%APPDATA%\tdm_downloader`。
 - **浏览器扩展**：首次使用时，在扩展管理页加载桌面包中的整个 `browser_ext` 文件夹。使用独立扩展 ZIP 时，选择解压后含 `manifest.json` 的文件夹。
 
 [GitHub Releases](https://github.com/shanhaiguanwu/Codex_workspace/releases) · [2.0.2 公开下载与校验](https://github.com/shanhaiguanwu/shanhaiguanwu.github.io/releases/tag/FetchDock-v2.0.2) · [安装及扩展接入](release/INSTALL.md) · [Windows 打包](release/BUILD.md)
 
-[2.0.4 更新记录](release/RELEASE-2.0.4.md) · [2.0.2 更新记录](release/RELEASE-2.0.2.md) · [2.0.2 验证记录](release/VERIFICATION-2.0.2.md)
+[2.0.5 更新记录](release/RELEASE-2.0.5.md) · [2.0.4 更新记录](release/RELEASE-2.0.4.md) · [2.0.2 更新记录](release/RELEASE-2.0.2.md) · [2.0.2 验证记录](release/VERIFICATION-2.0.2.md)
 
-## 从源码运行
+## 首次部署
 
 1. 安装带 tkinter 的 **Python 3.10 或更高版本**。基础 HTTP 下载与网盘 API 适配只使用 Python 标准库。
 2. 双击本目录的 **run.bat** 启动桌面程序。命令行也可运行：
@@ -121,10 +123,38 @@ FetchDock/
 ## 凭据、更新与限制
 
 - 日志对签名 URL 查询参数、Cookie、Authorization 等脱敏；实际请求仍使用必要原值。
+### 连接 aria2 网页客户端
+
+保持桌面程序的「浏览器增强」开启。关闭 FetchDock 后，在 `%APPDATA%\tdm_downloader\settings.json` 中设置 `rpc_origin` 和 `rpc_secret`，再重启。前者填客户端页面的来源，例如 `https://ariang.js.org` 或本机托管页面的 `http://localhost:8080`，包含协议和端口，省略页面路径。后者填写只在本机使用的 RPC 令牌。然后在客户端选择 HTTP JSON-RPC，填写 `127.0.0.1`、桌面程序显示的端口和同一个令牌。
+
+网页来源仅能访问 `/jsonrpc`。原生客户端与扩展仍可按原方式连接。
+
+## 可选依赖
+
+
+默认发行包**不含任何第三方运行时依赖**（见 [ADR-0001](docs/adr/0001-zero-dependency.md)）。
+以下能力需要手动安装，未安装时程序照常运行，只是对应功能不可用：
+
+| 依赖 | 启用方式 | 未安装时的行为 |
+| --- | --- | --- |
+| `curl_cffi` | 设置里勾选「TLS 指纹伪装」 | 使用系统默认 TLS 指纹；被 Cloudflare 等反爬拦截时给出安装提示，不回退成损坏文件 |
+| `pycryptodome` | 下载需要 AES-128 解密的 HLS 媒体时自动提示 | 提示缺少依赖，不产出无法播放的文件 |
+
+源码版安装方式：
+
+```
+pip install curl_cffi
+```
+
+`curl_cffi` 用于模拟浏览器 TLS 指纹，绕过按指纹识别客户端的站点。它**不在发行包内**，
+也不随安装程序分发。
+
+## 文件与日志位置
+
 - 未完成任务保存在 `%APPDATA%/tdm_downloader/tasks.json`；断点元数据也可能保存原始 URL。它们未加密，请勿原样分享或提交仓库。
 - 不上传 .native-host、node_modules、缓存、下载文件和本机账号设置；.native-host 在每台机器上注册时生成。
 - API 会话令牌只在页面内存中缓存；扩展仅持久化非敏感外观设置。浏览器原有 Cookie 仍由浏览器保存。
-- 2.0.4 安装版可自动检查更新，空闲时在原目录安装，再自动重载扩展。从不支持自动重载的旧版升级时，需先手动重载扩展一次。源码版更新后需重新加载扩展并刷新网页。
+- 安装包版通过原目录升级并自动重载支持该功能的扩展。若旧扩展尚不支持自动重载，升级后手动重载一次。源码版更新后需重新加载扩展并刷新网页。
 - HF 自动续链：添加 `https://huggingface.co/用户/仓库/resolve/版本/文件路径` 或对应 `blob` 文件页地址即可；也支持 datasets/spaces 文件地址。程序保留原版本和路径，签名地址过期后自动重新取链并沿用原任务、分片，重启后仍可恢复，无需配置续链命令。
 - 普通下载入口自动续链：给出的下载链接若通过 HTTP 跳转到临时地址，程序会保存最初入口。临时地址过期后重新访问最初链接，校验服务器返回的新地址，并从已有分片继续；入口也保存在任务和断点元数据中。新地址必须实际响应正确的 Range 区间，仅声明 `Accept-Ranges` 不会被当作可续传。
 - 已配置的续链命令优先使用；未返回有效地址时再尝试原始入口。只有临时直链、缺少原始入口记录的旧任务无法反推出来源，可在“更换下载地址”中补充最初的入口，验证通过后继续下载并保存该入口。

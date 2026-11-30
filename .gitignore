@@ -8,7 +8,9 @@ bin/
 .workbuddy/
 REA/
 *.part.*
+*.tdm.part
 *.tdm.json
+*.tdm.json.tmp
 tasks.json
 settings.json
 .env

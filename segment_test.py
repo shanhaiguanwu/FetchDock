@@ -1,6 +1,7 @@
 """Check real segment counters without external network access or user settings."""
 
 import io
+import os
 from pathlib import Path
 import re
 import tempfile
@@ -27,27 +28,38 @@ class SegmentTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory(prefix="segments-")
         self.addCleanup(self.temp.cleanup)
 
-    def test_http_resume_and_completed_parts(self):
+    def test_legacy_parts_are_migrated_and_resumed(self):
+        """<=2.0.4 的 .part.N 断点在续传前自动迁移进单文件布局，且不丢已完成字节。"""
         payload = b"abcdefghij"
         task = DownloadTask("https://example.invalid/file", self.temp.name,
                             filename="file.bin", threads=3)
         task.total = len(payload)
         task.final_path = str(Path(self.temp.name) / "file.bin")
-        task._plan()
-        Path(task._part_path(0)).write_bytes(b"ab")
-        Path(task._part_path(1)).write_bytes(b"efgh")
+        task._segments = [(0, 0, 3), (1, 4, 7), (2, 8, 9)]   # 与旧版 3 等分布局一致
+        # 旧版遗留分片：分片 0 已下 2 字节（ab），分片 1 已下完（efgh），分片 2 未开始
+        Path(str(Path(self.temp.name) / "file.bin") + ".part.0").write_bytes(b"ab")
+        Path(str(Path(self.temp.name) / "file.bin") + ".part.1").write_bytes(b"efgh")
+        self.assertTrue(task._has_parts())
+        task._plan()                       # 预分配阶段负责把旧分片迁进数据文件
 
         def fetch(request, **kwargs):
             start, end = map(int, re.search(r"bytes=(\d+)-(\d+)", request.get_header("Range")).groups())
+            # 续传起点必须尊重旧分片已完成的部分：区间 0 从 2 开始，区间 1 不再请求
+            self.assertNotEqual(start, 4, "completed legacy part must not be re-downloaded")
             return Response(payload[start:end + 1], "bytes %d-%d/%d" % (start, end, len(payload)))
 
         with patch("downloader.http_open", side_effect=fetch), patch("downloader.CHUNK_SIZE", 2):
             self.assertEqual(task._run_segments(), "ok")
         self.assertEqual([(d, n) for _, d, n, _ in task.get_segments()], [(4, 4), (4, 4), (2, 2)])
         self.assertEqual(task.downloaded_total(), len(payload))
-        self.assertEqual(b"".join(Path(task._part_path(i)).read_bytes() for i in range(3)), payload)
+        data = Path(task._data_path()).read_bytes()
+        self.assertEqual(data, payload.ljust(len(payload)))       # 单文件按偏移写入
+        self.assertEqual(task._legacy_parts(), [], "legacy parts removed after migration")
         with patch("downloader.os.path.getsize", side_effect=AssertionError("UI read disk")):
             self.assertEqual(len(task.get_segments()), 3)
+        task._finalize()
+        self.assertEqual(Path(task.final_path).read_bytes(), payload)
+        self.assertEqual(os.listdir(self.temp.name), ["file.bin"])
 
     def test_idle_worker_splits_a_slow_response_without_overlapping_writes(self):
         payload = bytes(range(128))
@@ -89,10 +101,11 @@ class SegmentTests(unittest.TestCase):
                 patch("downloader.CHUNK_SIZE", 8), patch("downloader.MIN_SPLIT_SIZE", 16):
             self.assertEqual(task._run_segments(), "ok", task.error)
         self.assertEqual(task._segments, [(0, 0, 35), (2, 36, 63), (1, 64, 127)])
+        data = Path(task._data_path()).read_bytes()      # 单文件：每个区间落在自己的偏移上
         for idx, start, end in task._segments:
-            self.assertEqual(Path(task._part_path(idx)).read_bytes(), payload[start:end + 1])
+            self.assertEqual(data[start:end + 1], payload[start:end + 1])
         self.assertEqual(task.downloaded_total(), len(payload))
-        task._merge()
+        task._finalize()
         self.assertEqual(Path(task.final_path).read_bytes(), payload)
 
     def test_failed_checkpoint_does_not_split_an_active_range(self):

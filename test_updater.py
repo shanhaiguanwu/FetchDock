@@ -12,15 +12,20 @@ from unittest.mock import Mock, patch
 import urllib.request
 
 import updater
+from app_version import VERSION
 from gui import DownloaderApp
 
 
-MAJOR, MINOR, PATCH, _ = updater.version_tuple(updater.VERSION)
-NEXT_VERSION = f"{MAJOR}.{MINOR}.{PATCH + 1}"
-LATER_VERSION = f"{MAJOR}.{MINOR}.{PATCH + 2}"
+def next_version(current=VERSION):
+    """比当前版本高一个 patch，保证 fixture 永远被判定为“有更新”。"""
+    parts = updater.version_tuple(current)
+    return ".".join(str(part) for part in parts[:-1] + (parts[-1] + 1,))
 
 
-def release(version=NEXT_VERSION, data=b"installer fixture"):
+NEXT = next_version()
+
+
+def release(version=NEXT, data=b"installer fixture"):
     return {"tag_name": "FetchDock-v" + version, "assets": [{"id": 123,
         "name": "FetchDock-%s-windows-x64-setup.exe" % version, "state": "uploaded",
         "size": len(data), "digest": "sha256:" + hashlib.sha256(data).hexdigest()}]}
@@ -28,13 +33,13 @@ def release(version=NEXT_VERSION, data=b"installer fixture"):
 
 class UpdateTests(unittest.TestCase):
     def test_selects_only_newest_published_fetchdock_installer(self):
-        releases = [release(), release(LATER_VERSION), release("1.9.9"),
+        releases = [release("2.0.3"), release("2.0.9"), release("1.9.9"),
             dict(release("9.0.0"), draft=True), dict(release("8.0.0"), prerelease=True),
             {"tag_name": "FileLens-v20.0.0"}, {"tag_name": "FetchDock-v../evil"}]
         selected = updater.select_release(releases)
-        self.assertEqual(selected["version"], LATER_VERSION)
+        self.assertEqual(selected["version"], "2.0.9")
         self.assertEqual(selected["url"], updater.API + "/releases/assets/123")
-        self.assertIsNone(updater.select_release([release(updater.VERSION)]))
+        self.assertIsNone(updater.select_release([release("2.0.1")]))
         self.assertEqual(updater.version_tuple("2.0.2"), updater.version_tuple("2.0.2.0"))
 
     def test_requires_uploaded_asset_size_and_digest(self):
@@ -69,7 +74,7 @@ class UpdateTests(unittest.TestCase):
         second = io.BytesIO(json.dumps([release()]).encode())
         second.headers = {}
         with patch("updater.open_github", side_effect=[first, second]) as request:
-            self.assertEqual(updater.check_release(token="fixture")["version"], NEXT_VERSION)
+            self.assertEqual(updater.check_release(token="fixture")["version"], NEXT)
         self.assertEqual(request.call_count, 2)
 
     def test_download_checks_bytes_and_reuses_verified_cache(self):
@@ -125,7 +130,7 @@ class UpdateTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / ".updates").mkdir()
-            (root / ".updates/failed-version.txt").write_text(NEXT_VERSION + "\n", encoding="ascii")
+            (root / ".updates/failed-version.txt").write_text(NEXT + "\n", encoding="ascii")
             app = object.__new__(DownloaderApp)
             app._update_busy, app._pending_update = False, None
             app._update_events, app.update_status = queue.Queue(), Mock()

@@ -22,6 +22,9 @@
      网页链接预检拒绝（text/html 不当作文件）
  16. 浏览器扩展静态检查：manifest 结构 / 全部 JS 语法（node --check）/
      shared.js 单元测试（node --test）
+ 17. GUI 桥接任务控制：/tasks 快照脱敏（不含 URL/请求头）且 ID 稳定；
+     /action 跨线程投递到主线程执行；暂停/继续/取消状态机；open 仅对已完成且
+     文件存在的任务生效；主线程繁忙时超时返回失败；未知 ID 不崩溃
 
 运行：
   python smoke_test.py
@@ -33,6 +36,8 @@
   - 退出码 0 = 全部通过；1 = 有失败项。
 """
 import hashlib, json, os, re, shutil, socket, subprocess, sys, tempfile, threading, time
+import urllib.error
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse
 
@@ -200,9 +205,12 @@ GUI_RUNNER_SOURCE = '''
 #   python gui_case_runner.py <queue|expired|bridge> <项目目录> <appdata> <输出目录> <内容端口>
 import json
 import os
+import shutil
 import sys
 import threading
 import time
+import urllib.error
+import urllib.request
 
 
 def run_queue(app, outdir, cp):
@@ -333,6 +341,262 @@ def run_bridge(app, outdir, cp):
                       % (web_rejected, added_ok, ref_ok, name_ok, done_ok, file_ok)}
 
 
+def run_bridge_control(app, outdir, cp):
+    """GUI 层：任务快照脱敏 + 远程操作状态机 + 跨线程超时。
+
+    /action 在真实运行时由桥接 HTTP 线程调用，主线程负责 pump 事件循环消费队列；
+    测试必须复现这个线程模型，否则调用方会阻塞自己等待 Future。
+    """
+
+    def pump(sec):
+        end = time.time() + sec
+        while time.time() < end:
+            app.update()
+            time.sleep(0.02)
+
+    def act(tid, action, wait=1.5):
+        box = {}
+        th = threading.Thread(target=lambda: box.__setitem__("r", app._bridge_on_action(tid, action)))
+        th.start()
+        pump(wait)
+        th.join()
+        return box.get("r") or {"ok": False, "error": "no result"}
+
+    app.max_tasks_var.set(3)
+    app.threads_var.set(2)
+    app.rate_var.set("0")
+    app.proxy_var.set("")
+    app.dir_var.set(outdir)
+    # 带签名查询串和 Cookie 的任务：快照里绝不能出现
+    # 1 KB/s：4 KB 样本约需 4 秒，暂停/取消才能落在下载途中而不是完成后
+    task = app._make_task("http://127.0.0.1:%d/g1.bin?signature=S3CRET" % cp, outdir, 2, 1, "http",
+                          filename="ctl.bin", extra_headers={"Cookie": "sid=SESS"})
+    app._register_task(task, "http", 0)
+    task.state = "paused"
+
+    # 1) ID 稳定 + 快照脱敏
+    snap = app._bridge_task_list()
+    tid = app._bridge_ids.get(id(task))
+    row = next((r for r in snap if r.get("id") == tid), None)
+    id_ok = bool(tid and row)
+    stable = app._bridge_task_list()[0]["id"] == tid
+    blob = json.dumps(snap)
+    redacted = "S3CRET" not in blob and "SESS" not in blob and "127.0.0.1" not in blob
+    fields_ok = set(row) == {"id", "name", "state", "kind", "dir", "downloaded", "total",
+                              "progress", "speed", "eta", "error"} if row else False
+
+    # 2) 状态机：paused -> resume -> running/paused -> pause -> resume -> cancel
+    r_resume = act(tid, "resume", wait=0.6)
+    deadline = time.time() + 5
+    while time.time() < deadline and task.state not in ("running", "probing", "done", "paused"):
+        app.update(); time.sleep(0.02)
+    resumed_ok = r_resume.get("ok") and task.state in ("running", "probing", "done", "paused")
+    r_pause = act(tid, "pause", wait=0.4)
+    deadline = time.time() + 5
+    while time.time() < deadline and task.state != "paused":
+        app.update(); time.sleep(0.02)
+    paused_at = task.downloaded_total()
+    pump(0.8)
+    paused_ok = (r_pause.get("ok") and task.state == "paused"
+                 and task.downloaded_total() == paused_at)   # 暂停后进度冻结
+    r_bad = act(tid, "open")
+    open_refused = (not r_bad.get("ok")) and "尚未生成" in r_bad.get("error", "")
+    r_pause_twice = act(tid, "pause")
+    pause_twice_refused = not r_pause_twice.get("ok")
+    r_cancel = act(tid, "cancel")
+    cancel_ok = r_cancel.get("ok") and task.state == "cancelled"
+    r_gone = act("f" * 12, "pause")
+    gone_ok = (not r_gone.get("ok")) and "not found" in r_gone.get("error", "")
+
+    # 3) open 对已完成任务生效（替换 startfile 避免真的打开）
+    done = app._make_task("http://127.0.0.1:%d/g1.bin" % cp, outdir, 2, 0, "http", filename="done.bin")
+    app._register_task(done, "http", 0)
+    with open(os.path.join(outdir, "done.bin"), "wb") as fh:
+        fh.write(b"x")
+    done.state, done.final_path = "done", os.path.join(outdir, "done.bin")
+    opened = []
+    import gui as guimod
+    real_start, guimod.os.startfile = guimod.os.startfile, lambda p: opened.append(p)
+    try:
+        r_open = act(app._bridge_ids[id(done)], "open")
+    finally:
+        guimod.os.startfile = real_start
+    open_ok = r_open.get("ok") and opened == [done.final_path]
+
+    # 4) 主线程繁忙：没人消费队列时，按 BRIDGE_ACTION_TIMEOUT 返回失败而不是永久阻塞
+    app.BRIDGE_ACTION_TIMEOUT = 0.5
+    t0 = time.time()
+    r_busy = act(tid, "pause", wait=0)      # 不 pump：模拟主线程繁忙
+    elapsed = time.time() - t0
+    busy_ok = (not r_busy.get("ok")) and "繁忙" in r_busy.get("error", "") and 0.4 <= elapsed < 5
+    # 超时后 Future 已取消，主线程稍后拿到它时跳过而不是崩溃
+    app._process_bridge_actions()
+    app.BRIDGE_ACTION_TIMEOUT = 8
+    try:
+        os.remove(os.path.join(outdir, "done.bin"))
+    except OSError:
+        pass
+    ok = all([id_ok, stable, redacted, fields_ok, resumed_ok, paused_ok, open_refused,
+              pause_twice_refused, cancel_ok, gone_ok, open_ok, busy_ok])
+    return {"ok": ok,
+            "detail": "ID稳定=%s 脱敏=%s 字段集=%s 继续=%s 暂停=%s open拒绝=%s 重复暂停拒绝=%s "
+                      "取消=%s 未知ID=%s open=%s 超时=%s"
+                      % (id_ok and stable, redacted, fields_ok, resumed_ok, paused_ok, open_refused,
+                         pause_twice_refused, cancel_ok, gone_ok, open_ok, busy_ok)}
+
+
+def run_aria2_rpc(app, outdir, cp):
+    """GUI 层：aria2 兼容入口端到端（真实桥接 HTTP + 真实下载 + 主线程 pump）。"""
+
+    def pump(sec):
+        end = time.time() + sec
+        while time.time() < end:
+            app.update()
+            time.sleep(0.02)
+
+    def call(method, params=None, wait=15.0):
+        """在后台线程发请求，主线程 pump —— 与真实运行时线程模型一致。"""
+        box = {}
+
+        def run():
+            body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": method,
+                               "params": params or []}).encode()
+            req = urllib.request.Request("http://127.0.0.1:%d/jsonrpc" % app.bridge.port,
+                                         data=body, method="POST",
+                                         headers={"Content-Type": "application/json"})
+            try:
+                opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+                with opener.open(req, timeout=wait + 5) as r:
+                    box.update(status=r.status, body=json.loads(r.read().decode("utf-8")))
+            except urllib.error.HTTPError as e:
+                box.update(status=e.code, body=json.loads(e.read().decode("utf-8")))
+            except Exception as e:      # 连接失败等
+                box.update(status=None, body={"error": {"message": repr(e)}})
+
+        th = threading.Thread(target=run, daemon=True)
+        th.start()
+        deadline = time.time() + wait
+        while time.time() < deadline and th.is_alive():
+            app.update()
+            time.sleep(0.02)
+        th.join(1)
+        return box.get("status"), box.get("body") or {"error": {"message": "no response"}}
+
+    app.max_tasks_var.set(3)
+    app.threads_var.set(2)
+    app.rate_var.set("0")
+    app.proxy_var.set("")
+    app.dir_var.set(outdir)
+    app.bridge_var.set(True)
+    if getattr(app, "bridge", None) is None:
+        app._start_bridge()
+    pump(0.4)
+
+    # 1) getVersion / getGlobalOption / getGlobalStat
+    st, b = call("aria2.getVersion")
+    version_ok = st == 200 and isinstance(b.get("result", {}).get("version"), str)
+    st, b = call("aria2.getGlobalOption")
+    option_ok = st == 200 and b["result"].get("dir") == outdir
+    st, b = call("aria2.getGlobalStat")
+    stat_ok = st == 200 and set(b["result"]) >= {"numActive", "numWaiting", "numStopped", "downloadSpeed"}
+
+    # 2) addUri：GID 立即可查（aria2 语义），并真的下载到指定子目录
+    sub = os.path.join(outdir, "rpcsub")
+    st, b = call("aria2.addUri", [["http://127.0.0.1:%d/g1.bin" % cp],
+                                  {"dir": "rpcsub", "out": "rpc.bin"}])
+    gid = b.get("result")
+    add_ok = st == 200 and isinstance(gid, str) and len(gid) >= 6
+    st, b = call("aria2.tellStatus", [gid])
+    immediate_ok = st == 200 and b.get("result", {}).get("gid") == gid
+    deadline = time.time() + 15
+    while time.time() < deadline:
+        app.update()
+        if os.path.exists(os.path.join(sub, "rpc.bin")):
+            break
+        time.sleep(0.02)
+    pump(0.4)
+    downloaded_ok = os.path.exists(os.path.join(sub, "rpc.bin")) and \
+        os.path.getsize(os.path.join(sub, "rpc.bin")) == 4096
+    st, b = call("aria2.tellStopped")
+    completed_ok = st == 200 and any(t["gid"] == gid and t["status"] == "complete"
+                                     for t in b.get("result", []))
+
+    # 3) 控制：限速下 pause -> paused -> unpause -> remove，且 remove 不留残留
+    app.rate_var.set("1")
+    st, b = call("aria2.addUri", [["http://127.0.0.1:%d/g2.bin" % cp]])
+    gid2 = b.get("result")
+    pump(1.5)
+    st, b = call("aria2.pause", [gid2])
+    pause_ok = st == 200 and b.get("result") == gid2
+    st, b = call("aria2.tellStatus", [gid2])
+    pause_state_ok = b.get("result", {}).get("status") == "paused"
+    st, b = call("aria2.unpause", [gid2])
+    unpause_ok = st == 200 and b.get("result") == gid2
+    pump(0.8)
+    st, b = call("aria2.remove", [gid2])
+    remove_ok = st == 200 and b.get("result") == gid2
+    pump(0.6)
+    st, b = call("aria2.tellStatus", [gid2])
+    removed_state_ok = b.get("result", {}).get("status") == "removed"
+    leftover = [n for n in os.listdir(outdir) if "g2.bin" in n]
+    no_leftover_ok = not leftover
+    app.rate_var.set("0")
+
+    # 4) 鉴权：配置 rpc_secret 后无 token 被拒，带正确 token 通过
+    app._cfg["rpc_secret"] = "tok"
+    app._rpc = None
+    try:
+        st, b = call("aria2.getVersion")
+        auth_reject_ok = st == 400 and b["error"]["code"] == 2
+        st, b = call("aria2.getVersion", ["token:tok"])
+        auth_pass_ok = st == 200 and "version" in b.get("result", {})
+        st, b = call("aria2.addUri", [["http://127.0.0.1:%d/g1.bin" % cp]])
+        auth_add_reject_ok = st == 400
+    finally:
+        app._cfg.pop("rpc_secret", None)
+        app._rpc = None
+
+    # 5) 非法路径被拒（不落到下载目录外）
+    st, b = call("aria2.addUri", [["http://127.0.0.1:%d/g1.bin" % cp], {"out": "../../escape.bin"}])
+    traversal_ok = b.get("error", {}).get("code") == 1
+    st, b = call("aria2.addUri", [["http://127.0.0.1:%d/g1.bin" % cp], {"dir": "C:\\Windows"}])
+    absdir_ok = b.get("error", {}).get("code") == 1
+
+    # 6) 批量与 multicall
+    batch = json.dumps([
+        {"jsonrpc": "2.0", "id": 1, "method": "aria2.getVersion", "params": []},
+        {"jsonrpc": "2.0", "id": 2, "method": "aria2.tellActive", "params": []},
+    ]).encode()
+    req = urllib.request.Request("http://127.0.0.1:%d/jsonrpc" % app.bridge.port, data=batch,
+                                 method="POST", headers={"Content-Type": "application/json"})
+    try:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(req, timeout=10) as r:
+            bodies = json.loads(r.read().decode("utf-8"))
+        batch_ok = [x["id"] for x in bodies] == [1, 2]
+    except Exception:
+        batch_ok = False
+    st, b = call("system.multicall", [[{"methodName": "aria2.getVersion", "params": []}]])
+    multicall_ok = st == 200 and "version" in b["result"][0][0]
+    st, b = call("aria2.bogusMethod")
+    unknown_ok = b.get("error", {}).get("code") == 1
+
+    try:
+        shutil.rmtree(sub, ignore_errors=True)
+    except Exception:
+        pass
+    flags = [version_ok, option_ok, stat_ok, add_ok, immediate_ok, downloaded_ok, completed_ok,
+             pause_ok, pause_state_ok, unpause_ok, remove_ok, removed_state_ok, no_leftover_ok,
+             auth_reject_ok, auth_pass_ok, auth_add_reject_ok, traversal_ok, absdir_ok,
+             batch_ok, multicall_ok, unknown_ok]
+    return {"ok": all(flags),
+            "detail": "版本=%s 选项=%s 统计=%s GID=%s 立即可查=%s 落盘=%s 完成态=%s "
+                      "暂停=%s 暂停态=%s 继续=%s 移除=%s 移除态=%s 无残留=%s "
+                      "鉴权拒=%s 鉴权通=%s 鉴权拒投递=%s 穿越拒=%s 绝对路径拒=%s "
+                      "批量=%s multicall=%s 未知方法=%s"
+                      % tuple(flags)}
+
+
 def main():
     case = sys.argv[1]
     project_dir = sys.argv[2]
@@ -356,6 +620,10 @@ def main():
             result = run_expired(app, outdir, cp)
         elif case == "bridge":
             result = run_bridge(app, outdir, cp)
+        elif case == "bridge_control":
+            result = run_bridge_control(app, outdir, cp)
+        elif case == "aria2_rpc":
+            result = run_aria2_rpc(app, outdir, cp)
     finally:
         try:
             app.destroy()
@@ -643,7 +911,8 @@ with open(REFRESH_HELPER, "w", encoding="utf-8") as f:
         "import sys, urllib.request\n"
         "port, endpoint = sys.argv[1], sys.argv[2]\n"
         "url = 'http://127.0.0.1:%s/%s' % (port, endpoint)\n"
-        "with urllib.request.urlopen(url, timeout=10) as r:\n"
+        "opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))\n"
+        "with opener.open(url, timeout=10) as r:\n"
         "    print(r.read().decode().strip())\n")
 
 
@@ -1152,6 +1421,41 @@ def test_gui_bridge():
     record("GUI 桥接任务流", bool(res.get("ok")), res.get("detail", ""))
 
 
+def test_gui_aria2_rpc():
+    """aria2 兼容 JSON-RPC 入口：投递/查询/控制/鉴权/路径安全/批量。"""
+    print("=== 测试 19：aria2 兼容 RPC 入口（AriaNg 可直接接入） ===")
+    if not HAS_TK:
+        record("aria2 兼容 RPC 入口", True, "SKIP（当前解释器无 tkinter，用系统 Python 可测）")
+        return
+    appdata = tempfile.mkdtemp(prefix="rpc-app-")
+    outdir = tempfile.mkdtemp(prefix="rpc-out-")
+    try:
+        proc, res = run_gui_case("aria2_rpc", appdata, outdir, CPORT)
+        if res is None:
+            record("aria2 兼容 RPC 入口", False,
+                   "子进程未返回结果（exit=%s）：%s" % (proc.returncode, last_line(proc.stdout or proc.stderr)))
+        else:
+            record("aria2 兼容 RPC 入口", bool(res.get("ok")), res.get("detail") or res.get("error", ""))
+    finally:
+        shutil.rmtree(appdata, ignore_errors=True)
+        shutil.rmtree(outdir, ignore_errors=True)
+
+
+def test_gui_bridge_control():
+    print("=== 测试 17：GUI 桥接任务控制（/tasks 快照 + /action 状态机） ===")
+    if not HAS_TK:
+        record("GUI 桥接任务控制", True, "SKIP（当前解释器无 tkinter，用系统 Python 可测）")
+        return
+    appdata = os.path.join(WORKDIR, "appdata_bridge_ctl")
+    outdir = os.path.join(WORKDIR, "out_bridge_ctl")
+    os.makedirs(outdir, exist_ok=True)
+    r, res = run_gui_case("bridge_control", appdata, outdir, CPORT)
+    if res is None:
+        record("GUI 桥接任务控制", False, "子进程未返回结果: %s" % last_line(r.stderr))
+        return
+    record("GUI 桥接任务控制", bool(res.get("ok")), res.get("detail", ""))
+
+
 def test_ext_static():
     print("=== 测试 16：浏览器扩展静态检查 ===")
     ext_dir = os.path.join(HERE, "browser_ext")
@@ -1227,7 +1531,8 @@ def test_direct_proxy():
     print("=== 测试 17：强制直连（proxy=direct 忽略环境变量代理） ===")
     # 用干净的子进程：环境变量里埋一个不可用的代理，验证
     #   1) proxy="direct" 能正常下载（忽略环境变量）
-    #   2) 不指定 proxy 时会被环境变量代理挡住（证明陷阱本身有效）
+    #   2) 不指定 proxy 访问**回环地址**时也直连（本机/内网永不交给代理）
+    #   3) 不指定 proxy 访问**外部地址**时仍会走环境变量代理（陷阱本身有效）
     code = (
         "import sys, urllib.request\n"
         "sys.path.insert(0, r'%s')\n"
@@ -1242,9 +1547,15 @@ def test_direct_proxy():
         "req2 = urllib.request.Request(url, headers={'Range': 'bytes=0-0'})\n"
         "try:\n"
         "    with http_open(req2, timeout=5) as r:\n"
-        "        print('env', len(r.read(1)))\n"
+        "        print('loopback_ok', len(r.read(1)))\n"
         "except Exception:\n"
-        "    print('env_blocked')\n"
+        "    print('loopback_blocked')\n"
+        "req3 = urllib.request.Request('http://93.184.216.34/x')\n"
+        "try:\n"
+        "    with http_open(req3, timeout=3) as r:\n"
+        "        print('external_reached')\n"
+        "except Exception:\n"
+        "    print('external_blocked')\n"
     ) % (HERE, CPORT)
     env = dict(os.environ,
                http_proxy="http://127.0.0.1:1",
@@ -1257,11 +1568,12 @@ def test_direct_proxy():
                            cwd=HERE, encoding="utf-8", errors="replace")
         out = r.stdout or ""
         direct_ok = ("direct 1" in out)
-        trap_ok = ("env_blocked" in out)
-        ok = direct_ok and trap_ok
+        loopback_ok = ("loopback_ok 1" in out)
+        trap_ok = ("external_blocked" in out)
+        ok = direct_ok and loopback_ok and trap_ok
         record("强制直连（proxy=direct）", ok,
-               "direct可下载=%s 环境变量代理被绕过验证=%s"
-               % (direct_ok, trap_ok))
+               "direct可下载=%s 回环自动直连=%s 外部仍走代理=%s"
+               % (direct_ok, loopback_ok, trap_ok))
     except Exception as e:
         record("强制直连（proxy=direct）", False, "子进程失败: %r" % e)
 
@@ -1285,6 +1597,8 @@ def main():
     test_iso8601()
     test_bridge()
     test_gui_bridge()
+    test_gui_bridge_control()
+    test_gui_aria2_rpc()
     test_ext_static()
     test_direct_proxy()
     print()

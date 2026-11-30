@@ -1,4 +1,5 @@
 """HF renewal and manual URL replacement against a local HTTP server."""
+import os
 import json
 from pathlib import Path
 import subprocess
@@ -79,6 +80,12 @@ class RefreshTests(unittest.TestCase):
             request = urllib.request.Request(self.base + "/origin", headers=dict(request.header_items()))
         return self.opener.open(request, timeout=5)
 
+    def data_of(self, task, start, end):
+        """读取数据文件的 [start, end) 区间：单文件布局下区间内容按偏移落在同一文件里。"""
+        with open(task._data_path(), "rb") as f:
+            f.seek(start)
+            return f.read(end - start)
+
     def run_task(self, task, resume=False):
         with patch("downloader.http_open", side_effect=self.fetch), \
                 patch("downloader.CHUNK_SIZE", 16), \
@@ -92,7 +99,7 @@ class RefreshTests(unittest.TestCase):
         task = DownloadTask(self.base + "/old", self.temp.name, filename="file.bin", threads=1)
         self.run_task(task)
         self.assertEqual(task.state, "expired", task.error)
-        self.assertEqual(Path(task._part_path(0)).read_bytes(), self.content[:128])
+        self.assertEqual(self.data_of(task, 0, 128), self.content[:128])
         return task
 
     def test_hf_auto_renews_same_task_and_keeps_downloaded_bytes(self):
@@ -169,7 +176,7 @@ class RefreshTests(unittest.TestCase):
         self.assertEqual(task.state, "expired", task.error)
         self.assertIn("不支持分段", task.error)
         self.assertEqual(task.url, self.base + "/old")
-        self.assertEqual(Path(task._part_path(0)).read_bytes(), self.content[:128])
+        self.assertEqual(self.data_of(task, 0, 128), self.content[:128])
         self.assertEqual(Path(task._meta_path()).read_bytes(), metadata)
 
     def test_manual_replacement_rejects_incomplete_range_probe(self):
@@ -179,7 +186,7 @@ class RefreshTests(unittest.TestCase):
         self.assertEqual(task.state, "error", task.error)
         self.assertIn("Range 探测", task.error)
         self.assertEqual(task.url, self.base + "/old")
-        self.assertEqual(Path(task._part_path(0)).read_bytes(), self.content[:128])
+        self.assertEqual(self.data_of(task, 0, 128), self.content[:128])
 
     def test_cancel_during_hf_refresh_does_not_commit_new_address(self):
         task = self.interrupted_task()
@@ -197,19 +204,19 @@ class RefreshTests(unittest.TestCase):
                 task._handle_expiry()
         self.assertEqual(task.state, "cancelled")
         self.assertEqual(task.url, self.base + "/old")
-        self.assertEqual(Path(task._part_path(0)).read_bytes(), self.content[:128])
+        self.assertEqual(self.data_of(task, 0, 128), self.content[:128])
         self.assertEqual(Path(task._meta_path()).read_bytes(), metadata)
 
     def test_manual_replacement_rejects_same_size_different_etag(self):
         task = self.interrupted_task()
-        before = Path(task._part_path(0)).read_bytes()
+        before = self.data_of(task, 0, 128)
         metadata = Path(task._meta_path()).read_bytes()
         task.replace_url(self.base + "/different")
         self.run_task(task, resume=True)
         self.assertEqual(task.state, "error")
         self.assertIn("ETag", task.error)
         self.assertEqual(task.url, self.base + "/old")
-        self.assertEqual(Path(task._part_path(0)).read_bytes(), before)
+        self.assertEqual(self.data_of(task, 0, 128), before)
         self.assertEqual(Path(task._meta_path()).read_bytes(), metadata)
 
     def test_restart_restores_identity_and_original_segment_layout(self):
@@ -232,13 +239,21 @@ class RefreshTests(unittest.TestCase):
         old.total = len(self.content)
         old._etag = '"same"'
         old._plan()
-        Path(old._part_path(0)).write_bytes(self.content[:128])
-        Path(old._part_path(1)).write_bytes(self.content[1024:])
+        # 模拟运行中途的进度表：区间 0 下到 128、区间 1 完成、空闲线程拆出区间 2 并下了 7 字节
         old._segment_downloaded = {0: 128, 1: 1024}
         old._active_ends = {0: 1023}
         with patch("downloader.MIN_SPLIT_SIZE", 64):
             self.assertEqual(old._split_active_segment(), (2, 576, 1023))
-        Path(old._part_path(2)).write_bytes(self.content[576:583])
+        old._segment_downloaded[2] = 7
+        # 落盘为旧版（<=2.0.4）分片格式：元数据无 downloaded 字段，数据在 .part.N 里
+        legacy = [self.content[:128], self.content[1024:], self.content[576:583]]
+        for idx, chunk in enumerate(legacy):
+            Path(str(Path(self.temp.name) / old.filename) + ".part.%d" % idx).write_bytes(chunk)
+        meta = old._load_meta()
+        meta.pop("downloaded", None)
+        meta.pop("format", None)
+        Path(old._meta_path()).write_text(json.dumps(meta), encoding="utf-8")
+        os.remove(old._data_path())         # 2.0.4 只有 .part.N，没有数据文件
         self.expired = True
 
         restored = DownloadTask(old.url, self.temp.name, filename=old.filename, threads=8)
@@ -256,7 +271,7 @@ class RefreshTests(unittest.TestCase):
         self.run_task(task)
         self.assertEqual(task.state, "error")
         self.assertIn("ETag", task.error)
-        self.assertEqual(Path(old._part_path(0)).read_bytes(), self.content[:128])
+        self.assertEqual(self.data_of(old, 0, 128), self.content[:128])
 
     def test_hf_source_survives_desktop_save_and_restart(self):
         old = self.interrupted_task()
@@ -291,7 +306,7 @@ class RefreshTests(unittest.TestCase):
                 patch("downloader.http_open", side_effect=OSError("login required")):
             self.assertFalse(task._handle_expiry())
         self.assertEqual(task.state, "expired")
-        self.assertEqual(Path(task._part_path(0)).read_bytes(), self.content[:128])
+        self.assertEqual(self.data_of(task, 0, 128), self.content[:128])
 
     def test_pending_manual_replacement_survives_desktop_restart(self):
         task = self.interrupted_task()

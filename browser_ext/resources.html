@@ -31,6 +31,18 @@
   <div class="hint gray" id="count-hint"></div>
 </header>
 
+<section class="tasks-panel" id="tasks-panel" hidden aria-live="polite">
+  <div class="tasks-head">
+    <h2>下载器中的任务 <span class="count" id="tasks-count"></span></h2>
+    <div class="tasks-actions">
+      <button id="tasks-refresh" class="btn-mini" type="button">刷新</button>
+      <button id="tasks-toggle" class="btn-mini" type="button" aria-expanded="true">收起</button>
+    </div>
+  </div>
+  <div class="tasks-body" id="tasks-body"></div>
+  <div class="hint gray" id="tasks-hint"></div>
+</section>
+
 <main>
   <div class="empty" id="empty">正在扫描…</div>
   <div id="list"></div>

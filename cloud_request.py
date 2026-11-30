@@ -7,6 +7,7 @@ import re
 import urllib.error
 import urllib.parse
 import urllib.request
+from downloader import is_loopback_or_private
 
 POLICY = json.loads(Path(__file__).with_name("cloud_policy.json").read_text(encoding="utf-8"))
 
@@ -107,10 +108,12 @@ def stream_request(message, emit):
                         redirected.remove_header(key)
             return redirected
 
-    opener = urllib.request.build_opener(Redirect(), urllib.request.HTTPCookieProcessor(jar))
+    handlers = [Redirect(), urllib.request.HTTPCookieProcessor(jar)]
+    if is_loopback_or_private(url):
+        handlers.append(urllib.request.ProxyHandler({}))   # 本机/内网：不经系统代理
+    opener = urllib.request.build_opener(*handlers)
     request = urllib.request.Request(url, data=data.encode("utf-8") if data is not None else None,
                                      headers=clean, method=method)
-    # An explicit share cookie must not suppress browser HttpOnly login cookies.
     merge_request_cookies(request, jar)
     try:
         response = opener.open(request, timeout=30)
