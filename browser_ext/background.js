@@ -5,7 +5,9 @@
  * - 网络嗅探：记录页面加载中出现的媒体/文件请求（mp4 / m3u8 / mpd / zip / pdf 等）
  * - 与下载器通信：本地桥接服务（127.0.0.1 的 16788-16797 端口）
  */
-importScripts("shared.js", "tdm-client.js", "cloud-background.js", "auto-update.js");
+const browserOnly = !chrome.runtime.getManifest().permissions.includes("nativeMessaging");
+importScripts("shared.js");
+if (!browserOnly) importScripts("tdm-client.js", "cloud-background.js", "auto-update.js");
 
 const S = self.TDMShared;
 const BRIDGE_PORTS = [16788, 16789, 16790, 16791, 16792, 16793, 16794,
@@ -31,7 +33,7 @@ async function requestBridge(url, options) {
     return await response.json();
   } finally { clearTimeout(timer); activeBridgeRequests--; }
 }
-const transport = self.TDMClient.create(requestBridge, async () => {
+const transport = browserOnly ? null : self.TDMClient.create(requestBridge, async () => {
   const settings = await chrome.storage.sync.get({ tdm_auto_start: true });
   if (!settings.tdm_auto_start) throw new Error("下载器未启动，请打开下载器或在扩展设置中开启自动启动。");
   return new Promise((resolve, reject) => {
@@ -43,11 +45,13 @@ const transport = self.TDMClient.create(requestBridge, async () => {
   });
 });
 async function findBridgePort() { return transport.find(); }
-self.TDMCloud.attach(chrome, S, transport);
-self.TDMAutoUpdate.attach(chrome, async () => {
-  const port = await findBridgePort();
-  return port ? requestBridge("http://127.0.0.1:" + port + "/ping", { timeout: 1000 }) : null;
-}, () => activeBridgeRequests > 0 || activeCaptures > 0);
+if (!browserOnly) {
+  self.TDMCloud.attach(chrome, S, transport);
+  self.TDMAutoUpdate.attach(chrome, async () => {
+    const port = await findBridgePort();
+    return port ? requestBridge("http://127.0.0.1:" + port + "/ping", { timeout: 1000 }) : null;
+  }, () => activeBridgeRequests > 0 || activeCaptures > 0);
+}
 
 // Match the download to an observed GET from its original URL through the response.
 // DownloadItem itself does not expose the method, including POSTs followed by redirects.
@@ -142,15 +146,17 @@ function registerCapture() {
   if (event && !event.hasListener(onCaptureFilename)) event.addListener(onCaptureFilename);
   captureEvents = event;
 }
-registerCapture();
-chrome.permissions?.onAdded.addListener(registerCapture);
-chrome.permissions?.onRemoved.addListener(permissions => {
-  if (!permissions.permissions?.includes("downloads")) return;
-  captureEvents?.removeListener(onCaptureFilename);
-  captureEvents = undefined;
-  captureRequests.clear();
-  captureResponses.clear();
-});
+if (!browserOnly) {
+  registerCapture();
+  chrome.permissions?.onAdded.addListener(registerCapture);
+  chrome.permissions?.onRemoved.addListener(permissions => {
+    if (!permissions.permissions?.includes("downloads")) return;
+    captureEvents?.removeListener(onCaptureFilename);
+    captureEvents = undefined;
+    captureRequests.clear();
+    captureResponses.clear();
+  });
+}
 
 /** 读取选项：是否附带 Cookie（默认开）。 */
 async function getSendCookies() {
@@ -203,7 +209,7 @@ function notify(message, isError) {
     chrome.notifications.create({
       type: "basic",
       iconUrl: "icons/icon128.png",
-      title: "多线程下载器",
+      title: browserOnly ? "FetchDock 浏览器版" : "多线程下载器",
       message: String(message).slice(0, 250),
       priority: isError ? 2 : 0,
     });
@@ -219,6 +225,7 @@ function notify(message, isError) {
  * @param opts    {check: bool} 是否请求下载器做「网页链接」安全检查
  */
 async function sendItems(items, referer, opts) {
+  if (browserOnly) return downloadInBrowser(items);
   opts = opts || {};
   const clean = [];
   for (const it of items || []) {
@@ -245,6 +252,24 @@ async function sendItems(items, referer, opts) {
     notify(error, true);
     return { ok: false, error, results: [] };
   }
+}
+
+async function downloadInBrowser(items) {
+  const results = [];
+  for (const item of Array.isArray(items) ? items : []) {
+    const url = S.resolveDownloadUrl(typeof item?.url === "string" ? item.url : "");
+    if (!/^https?:\/\//i.test(url) || S.classify(url) === "stream") {
+      results.push({ ok: false, url, message: "仅支持可直接下载的 HTTP(S) 文件" });
+      continue;
+    }
+    try {
+      await chrome.downloads.download({ url, conflictAction: "uniquify" });
+      results.push({ ok: true, url });
+    } catch (error) {
+      results.push({ ok: false, url, message: error.message || "浏览器未能创建下载任务" });
+    }
+  }
+  return { ok: results.some(result => result.ok), results };
 }
 
 function reportResults(data) {
@@ -277,7 +302,7 @@ function reportResults(data) {
 function setupMenus() {
   chrome.contextMenus.removeAll(() => {
     chrome.contextMenus.create({
-      id: "tdm-root", title: "多线程下载器", contexts: ["all"],
+      id: "tdm-root", title: browserOnly ? "FetchDock 浏览器版" : "多线程下载器", contexts: ["all"],
     });
     chrome.contextMenus.create({
       id: "tdm-dl-link", parentId: "tdm-root",
@@ -295,14 +320,16 @@ function setupMenus() {
       id: "tdm-dl-selection", parentId: "tdm-root",
       title: "下载选中文本中的链接", contexts: ["selection"],
     });
-    const cloudScript = chrome.runtime.getManifest().content_scripts.find(
-      (script) => script.js.includes("cloud-content.js")
-    );
-    chrome.contextMenus.create({
-      id: "tdm-push-cloud", parentId: "tdm-root",
-      title: "推送选中的网盘文件", contexts: ["all"],
-      documentUrlPatterns: cloudScript.matches.filter((pattern) => pattern !== "*://openapi.baidu.com/*"),
-    });
+    if (!browserOnly) {
+      const cloudScript = chrome.runtime.getManifest().content_scripts.find(
+        (script) => script.js.includes("cloud-content.js")
+      );
+      chrome.contextMenus.create({
+        id: "tdm-push-cloud", parentId: "tdm-root",
+        title: "推送选中的网盘文件", contexts: ["all"],
+        documentUrlPatterns: cloudScript.matches.filter((pattern) => pattern !== "*://openapi.baidu.com/*"),
+      });
+    }
     chrome.contextMenus.create({
       id: "tdm-sep", parentId: "tdm-root", type: "separator",
       contexts: ["all"],
@@ -318,7 +345,9 @@ chrome.runtime.onInstalled.addListener(setupMenus);
 chrome.runtime.onStartup.addListener(setupMenus);
 
 chrome.contextMenus.onClicked.addListener((info, tab) => {
-  handleMenuClick(info, tab).catch((e) => {
+  handleMenuClick(info, tab).then(data => {
+    if (browserOnly && data) reportResults(data);
+  }).catch((e) => {
     notify("操作失败：" + (e && e.message ? e.message : e), true);
   });
 });
@@ -342,30 +371,27 @@ async function handleMenuClick(info, tab) {
         notify("没有识别到链接地址", true);
         return;
       }
-      await sendItems([{ url: info.linkUrl }], pageUrl, { check: true });
-      return;
+      return sendItems([{ url: info.linkUrl }], pageUrl, { check: true });
     case "tdm-dl-image":
       if (!info.srcUrl || !/^https?:/i.test(info.srcUrl)) {
         notify("这张图片没有可直接下载的地址", true);
         return;
       }
-      await sendItems([{ url: info.srcUrl }], pageUrl, { check: false });
-      return;
+      return sendItems([{ url: info.srcUrl }], pageUrl, { check: false });
     case "tdm-dl-media":
       if (!info.srcUrl || !/^https?:/i.test(info.srcUrl)) {
-        notify("该媒体是流式播放（blob），请点「抓取本页可下载资源…」从嗅探结果中获取真实地址", true);
+        notify(browserOnly ? "该媒体没有可直接下载的文件地址。" :
+          "该媒体是流式播放（blob），请点「抓取本页可下载资源…」从嗅探结果中获取真实地址", true);
         return;
       }
-      await sendItems([{ url: info.srcUrl }], pageUrl, { check: false });
-      return;
+      return sendItems([{ url: info.srcUrl }], pageUrl, { check: false });
     case "tdm-dl-selection": {
       const url = S.extractUrl(info.selectionText || "");
       if (!url) {
         notify("选中的文本里没有找到网址", true);
         return;
       }
-      await sendItems([{ url: url }], pageUrl, { check: true });
-      return;
+      return sendItems([{ url: url }], pageUrl, { check: true });
     }
     default:
       return;
@@ -515,6 +541,9 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!msg || !msg.type) return;
+  const isOwnPage = sender.id === chrome.runtime.id && sender.url &&
+    sender.url.startsWith(chrome.runtime.getURL(""));
+  if (browserOnly && (!isOwnPage || !["getResources", "sendToDownloader"].includes(msg.type))) return;
 
   if (msg.type === "launchForLinkSwift") {
     if (sender.id !== chrome.runtime.id || !sender.tab || sender.frameId !== 0 ||
@@ -574,8 +603,6 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
 
   // 任务快照与远程操作：仅接受扩展自身页面，复用同一个桥接门禁。
-  const isOwnPage = sender.id === chrome.runtime.id && sender.url &&
-    sender.url.startsWith(chrome.runtime.getURL(""));
   if (msg.type === "listTasks") {
     if (!isOwnPage) { sendResponse({ ok: false, error: "forbidden" }); return; }
     (async () => {

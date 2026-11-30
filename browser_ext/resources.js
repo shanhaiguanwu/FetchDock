@@ -11,6 +11,7 @@
 
   var S = window.TDMShared;
   var $ = function (id) { return document.getElementById(id); };
+  var browserOnly = chrome.runtime.getManifest?.().permissions?.includes("nativeMessaging") === false;
 
   var tabId = 0;
   var allItems = [];      // 全部资源（已去重）
@@ -166,8 +167,15 @@
     });
     $("reload").addEventListener("click", load);
     $("send").addEventListener("click", send);
-    checkBridge();
-    initTaskPanel();
+    if (browserOnly) {
+      document.title = "FetchDock 浏览器版 · 网页资源";
+      $("bridge-status").hidden = true;
+      $("blob-hint").textContent = "此页面含有分段播放的媒体。列表仅显示可直接下载的文件。";
+    } else {
+      checkBridge();
+      initTaskPanel();
+    }
+    updateSendBtn();
     load();
   }
 
@@ -190,6 +198,11 @@
     empty.hidden = false;
     $("list").innerHTML = "";
     hasSent = false;
+    if (browserOnly) {
+      allItems = [];
+      filtered = [];
+      updateSendBtn();
+    }
     chrome.runtime.sendMessage({ type: "getResources", tabId: tabId },
       function (resp) {
         if (!resp || !resp.ok) {
@@ -197,6 +210,10 @@
           return;
         }
         allItems = resp.merged || [];
+        if (browserOnly) {
+          allItems = allItems.filter(function (it) { return it.category !== "stream" && S.classify(it.url) !== "stream"; });
+          for (var item of allItems) item._checked = false;
+        }
         pageUrl = resp.pageUrl || "";
         $("page-title").textContent = resp.title
           ? resp.title + " — " + pageUrl
@@ -222,9 +239,11 @@
       empty.hidden = false;
       empty.textContent = allItems.length
         ? "没有符合筛选条件的资源。"
-        : "这一页暂未发现可下载资源。\n（流媒体视频请先点播放几秒，再点「重新扫描」）";
+        : browserOnly ? "这一页暂未发现可直接下载的文件。"
+          : "这一页暂未发现可下载资源。\n（流媒体视频请先点播放几秒，再点「重新扫描」）";
       empty.style.whiteSpace = "pre-line";
       $("count-hint").textContent = "";
+      updateSendBtn();
       return;
     }
     empty.hidden = true;
@@ -350,7 +369,8 @@
 
   function updateSendBtn() {
     var n = checkedItems().length;
-    $("send").textContent = n ? "发送到下载器（" + n + "）" : "发送到下载器";
+    var label = browserOnly ? "下载选中资源" : "发送到下载器";
+    $("send").textContent = n ? label + "（" + n + "）" : label;
   }
 
   function send() {
@@ -364,7 +384,9 @@
       return;
     }
     $("send").disabled = true;
-    setFooter("正在发送 " + items.length + " 个任务到下载器…", "");
+    if (browserOnly) $("reload").disabled = true;
+    setFooter(browserOnly ? "正在添加 " + items.length + " 项到浏览器下载…" :
+      "正在发送 " + items.length + " 个任务到下载器…", "");
     chrome.runtime.sendMessage({
       type: "sendToDownloader",
       referer: pageUrl,
@@ -374,6 +396,24 @@
       }),
     }, function (resp) {
       $("send").disabled = false;
+      if (browserOnly) {
+        $("reload").disabled = false;
+        var browserResults = resp?.results || [];
+        var started = 0;
+        for (var i = 0; i < browserResults.length; i++) {
+          if (!browserResults[i].ok) continue;
+          items[i]._checked = false;
+          started++;
+        }
+        var failed = items.length - started;
+        var failure = browserResults.find(function (r) { return !r.ok; });
+        var status = "已加入浏览器下载 " + started + " 项";
+        if (failed) status += "，未能添加 " + failed + " 项（" +
+          (failure?.message || "扩展后台无响应") + "）";
+        setFooter(status + "。", failed ? "err" : "ok");
+        render();
+        return;
+      }
       if (!resp) {
         setFooter("发送失败：扩展后台无响应。", "err");
         return;

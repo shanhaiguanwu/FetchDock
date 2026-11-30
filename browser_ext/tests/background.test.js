@@ -5,11 +5,11 @@ const fs = require("node:fs");
 const path = require("node:path");
 
 function loadBackground(missingHost = false, scanReply = { ok: true, resources: [] }, captureReply = null,
-  permissionGranted = captureReply !== null) {
+  permissionGranted = captureReply !== null, browserOnly = false) {
   let ready = false, launches = 0, onMessage, onFilename, beforeRequest, headersReceived;
   let permissionAdded, permissionRemoved;
   const posts = [];
-  const canceled = [];
+  const canceled = [], started = [], scripts = [];
   const menus = [], tabMessages = [], notifications = [];
   const event = { addListener() {} };
   const downloads = {
@@ -20,11 +20,16 @@ function loadBackground(missingHost = false, scanReply = { ok: true, resources: 
     },
     async search() { return [{ state: "in_progress", danger: "safe" }]; },
     async cancel(id) { canceled.push(id); },
+    async download(options) {
+      if (options.url.endsWith("failed.zip")) throw new Error("下载被阻止");
+      started.push(options);
+      return started.length;
+    },
   };
   const chrome = {
     runtime: { id: "test", onConnect: event, onMessage: { addListener(handler) { onMessage = handler; } }, onInstalled: event, onStartup: event,
       getURL: x => "chrome-extension://test/" + x,
-      getManifest: () => require("../manifest.json"),
+      getManifest: () => browserOnly ? { permissions: ["downloads"] } : require("../manifest.json"),
       sendNativeMessage(host, message, callback) {
         assert.equal(host, "com.tdm.downloader");
         assert.equal(message.action, "launch");
@@ -57,7 +62,7 @@ function loadBackground(missingHost = false, scanReply = { ok: true, resources: 
       return scanReply;
     } }
   };
-  const sandbox = { chrome, importScripts() {}, URL, TextEncoder, AbortController, setTimeout, clearTimeout,
+  const sandbox = { chrome, importScripts(...names) { scripts.push(...names); }, URL, TextEncoder, AbortController, setTimeout, clearTimeout,
     TDMShared: require("../shared"), TDMClient: require("../tdm-client"),
     TDMCloud: { attach() {} }, // This suite isolates the existing downloader transport.
     TDMAutoUpdate: { attach() {} },
@@ -81,7 +86,7 @@ function loadBackground(missingHost = false, scanReply = { ok: true, resources: 
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, "../background.js"), "utf8") +
     "\nglobalThis.testAPI = { sendItems, maybeRecord, setupMenus, handleMenuClick };", sandbox);
   return { ...sandbox.testAPI, posts, launches: () => launches,
-    canceled, menus, tabMessages, notifications,
+    canceled, menus, tabMessages, notifications, started, scripts,
     setCapturePermission(granted) {
       chrome.downloads = granted ? downloads : undefined;
       (granted ? permissionAdded : permissionRemoved)({ permissions: ["downloads"] });
@@ -103,10 +108,28 @@ function loadBackground(missingHost = false, scanReply = { ok: true, resources: 
         state: "in_progress", filename: "Downloads/file.zip", ...overrides }, resolve));
     },
     message: sender => new Promise(resolve => onMessage({ type: "launchForLinkSwift" }, sender, resolve)),
-    request: msg => new Promise(resolve => onMessage(msg, {
-      id: "test", url: chrome.runtime.getURL("resources.html")
-    }, resolve)) };
+    request: (msg, sender = { id: "test", url: chrome.runtime.getURL("resources.html") }) =>
+      new Promise(resolve => { if (!onMessage(msg, sender, resolve)) resolve(); }) };
 }
+
+test("browser-only menus and batches use Edge downloads without initializing the native transport", async () => {
+  const bg = loadBackground(true, undefined, null, true, true);
+  bg.setupMenus();
+  assert.deepEqual(bg.scripts, ["shared.js"]);
+  assert.equal(bg.menus.find(menu => menu.id === "tdm-root").title, "FetchDock 浏览器版");
+  assert.ok(!bg.menus.some(menu => menu.id === "tdm-push-cloud"));
+  assert.ok((await bg.handleMenuClick({ menuItemId: "tdm-dl-link", linkUrl: "https://example.test/right.zip" })).ok);
+  const items = ["https://example.test/failed.zip", "blob:https://example.test/file",
+    "https://example.test/live.m3u8", "https://example.test/batch.zip"].map(url => ({ url }));
+  assert.equal(await bg.request({ type: "sendToDownloader", items }, { id: "test", url: "https://example.test/" }), undefined);
+  const result = await bg.request({ type: "sendToDownloader", items });
+  assert.equal(JSON.stringify(result.results.map(item => item.ok)), "[false,false,false,true]");
+  assert.equal(result.results[0].message, "下载被阻止");
+  assert.deepEqual(bg.started.map(item => item.url), ["https://example.test/right.zip", "https://example.test/batch.zip"]);
+  assert.ok(bg.started.every(item => item.conflictAction === "uniquify"));
+  assert.equal(bg.launches(), 0);
+  assert.equal(bg.posts.length, 0);
+});
 
 test("real extension background launches once then submits 51 selected tasks in two batches", async () => {
   const background = loadBackground();

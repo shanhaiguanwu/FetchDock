@@ -24,7 +24,10 @@
 
 - **普通安装版**：运行安装 EXE。升级时沿用既有安装目录，可选择已检测到的 Edge 或 Chrome。
 - **便携版**：完整解压便携 ZIP，直接运行 `FetchDock.exe`。设置和未完成任务保存在 `%APPDATA%\tdm_downloader`。
-- **浏览器扩展**：首次使用时，在扩展管理页加载桌面包中的整个 `browser_ext` 文件夹。使用独立扩展 ZIP 时，选择解压后含 `manifest.json` 的文件夹。
+- **桌面配套扩展**：首次使用时，在扩展管理页加载桌面包中的整个 `browser_ext` 文件夹。使用 `browser-extension.zip` 时，选择解压后含 `manifest.json` 的文件夹。
+- **纯浏览器版**：将 `browser-only.zip` 解压，打开 `edge://extensions/` 或 `chrome://extensions/`，开启开发人员模式并选择「加载解压缩的扩展」，选中含 `manifest.json` 的文件夹。右键菜单可下载链接、图片和有直接地址的媒体。点击工具栏中的扩展图标，勾选网页资源后点击「下载选中资源」。文件由浏览器下载并保存到浏览器设置的下载位置。
+
+在项目目录运行 `powershell -File release/build-browser-only.ps1`，可单独生成纯浏览器版 ZIP 到 `.publish/artifacts`。
 
 [GitHub Releases](https://github.com/shanhaiguanwu/Codex_workspace/releases) · [2.0.2 公开下载与校验](https://github.com/shanhaiguanwu/shanhaiguanwu.github.io/releases/tag/FetchDock-v2.0.2) · [安装及扩展接入](release/INSTALL.md) · [Windows 打包](release/BUILD.md)
 
