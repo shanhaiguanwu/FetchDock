@@ -116,7 +116,7 @@ test("browser-only menus and batches use Edge downloads without initializing the
   const bg = loadBackground(true, undefined, null, true, true);
   bg.setupMenus();
   assert.deepEqual(bg.scripts, ["shared.js"]);
-  assert.equal(bg.menus.find(menu => menu.id === "tdm-root").title, "FetchDock 浏览器版");
+  assert.equal(bg.menus.find(menu => menu.id === "tdm-root").title, "FetchDock");
   assert.ok(!bg.menus.some(menu => menu.id === "tdm-push-cloud"));
   assert.ok((await bg.handleMenuClick({ menuItemId: "tdm-dl-link", linkUrl: "https://example.test/right.zip" })).ok);
   const items = ["https://example.test/failed.zip", "blob:https://example.test/file",

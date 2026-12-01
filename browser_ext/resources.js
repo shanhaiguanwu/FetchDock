@@ -168,7 +168,6 @@
     $("reload").addEventListener("click", load);
     $("send").addEventListener("click", send);
     if (browserOnly) {
-      document.title = "FetchDock 浏览器版 · 网页资源";
       $("bridge-status").hidden = true;
       $("blob-hint").textContent = "此页面含有分段播放的媒体。列表仅显示可直接下载的文件。";
     } else {
@@ -419,7 +418,7 @@
         return;
       }
       if (resp.error === "bridge offline") {
-        setFooter("发送失败：下载器未启动，请先打开「多线程下载器」程序。", "err");
+        setFooter("发送失败：下载器未启动，请先打开 FetchDock。", "err");
         checkBridge();
         return;
       }

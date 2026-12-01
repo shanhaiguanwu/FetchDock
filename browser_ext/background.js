@@ -209,7 +209,7 @@ function notify(message, isError) {
     chrome.notifications.create({
       type: "basic",
       iconUrl: "icons/icon128.png",
-      title: browserOnly ? "FetchDock 浏览器版" : "多线程下载器",
+      title: "FetchDock",
       message: String(message).slice(0, 250),
       priority: isError ? 2 : 0,
     });
@@ -302,7 +302,7 @@ function reportResults(data) {
 function setupMenus() {
   chrome.contextMenus.removeAll(() => {
     chrome.contextMenus.create({
-      id: "tdm-root", title: browserOnly ? "FetchDock 浏览器版" : "多线程下载器", contexts: ["all"],
+      id: "tdm-root", title: "FetchDock", contexts: ["all"],
     });
     chrome.contextMenus.create({
       id: "tdm-dl-link", parentId: "tdm-root",

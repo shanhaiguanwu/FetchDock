@@ -154,7 +154,7 @@ class DownloaderApp(tk.Tk):
 
     def __init__(self):
         super().__init__()
-        self.title("FetchDock · 多线程下载器")
+        self.title("FetchDock")
         icon_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets")
         try:
             self._app_icon = tk.PhotoImage(file=os.path.join(icon_dir, "app-icon.png"))
@@ -1050,7 +1050,7 @@ class DownloaderApp(tk.Tk):
     def _show_bridge_help(self):
         messagebox.showinfo(
             "浏览器增强",
-            "开启后，FetchDock 下载助手可发送右键下载、网盘和自动接管的任务。\n\n"
+            "开启后，FetchDock 扩展可发送右键下载、网盘和自动接管的任务。\n\n"
             "安装步骤：\n"
             "1. 打开浏览器扩展管理页（Chrome 地址栏输入：chrome://extensions/）\n"
             "2. 打开右上角「开发者模式」开关\n"

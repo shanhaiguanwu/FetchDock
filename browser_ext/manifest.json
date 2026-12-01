@@ -1,6 +1,6 @@
 {
   "manifest_version": 3,
-  "name": "FetchDock 下载助手",
+  "name": "FetchDock",
   "version": "2.0.8",
   "description": "自动接管浏览器文件下载，支持网盘取链、网页资源抓取与本机下载。",
   "icons": {
@@ -137,7 +137,7 @@
     }
   ],
   "action": {
-    "default_title": "多线程下载器：抓取本页可下载资源"
+    "default_title": "FetchDock · 抓取本页可下载资源"
   },
   "options_ui": {
     "page": "options.html"
