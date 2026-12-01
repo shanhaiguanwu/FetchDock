@@ -7,12 +7,61 @@ import types
 import unittest
 import urllib.error
 import urllib.request
+import zipfile
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from fetchdock import downloader
+from fetchdock.gui import DownloaderApp
 from fetchdock import tls_backend
 from fetchdock.downloader import AntiBotBlockedError, DownloadTask
+
+
+class BundledTlsTests(unittest.TestCase):
+    def test_install_extracts_and_checks_payload_before_reuse(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            payload = root / "tls-backend.zip"
+            with zipfile.ZipFile(payload, "w") as archive:
+                archive.writestr("curl_cffi/__init__.py", b"")
+            with patch.object(tls_backend, "APP_ROOT", root), \
+                    patch.object(tls_backend.sys, "path", []), \
+                    patch.object(tls_backend.importlib, "import_module", return_value=object()):
+                tls_backend.install_bundled(root / "cache")
+                installed = Path(tls_backend.sys.path[0]) / "curl_cffi/__init__.py"
+                self.assertEqual(installed.read_bytes(), b"")
+                tls_backend.install_bundled(root / "cache")
+                self.assertEqual(len(tls_backend.sys.path), 1)
+                installed.write_bytes(b"corrupted")
+                with self.assertRaisesRegex(tls_backend.TlsBackendUnavailable, "校验失败"):
+                    tls_backend.install_bundled(root / "cache")
+
+    def test_checkbox_installs_only_when_enabled_and_stops_using_backend_when_cleared(self):
+        app = Mock()
+        app._apply_tls_backend.side_effect = lambda: DownloaderApp._apply_tls_backend(app)
+        app.tls_var.get.side_effect = [True, False]
+        self.addCleanup(tls_backend.reset)
+        tls_backend.reset()
+        with (patch.object(tls_backend.sys, "frozen", True, create=True),
+              patch.object(tls_backend, "available", side_effect=[False, True]),
+              patch.object(tls_backend, "install_bundled") as install):
+            DownloaderApp._on_tls_toggle(app)
+            install.assert_called_once()
+            self.assertTrue(tls_backend.enabled())
+            DownloaderApp._on_tls_toggle(app)
+            install.assert_called_once()
+            self.assertFalse(tls_backend.enabled())
+            self.assertEqual(app._save_settings.call_count, 2)
+
+    def test_archive_paths_cannot_leave_the_cache(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            with zipfile.ZipFile(root / "tls-backend.zip", "w") as archive:
+                archive.writestr("../escape.py", b"")
+            with patch.object(tls_backend, "APP_ROOT", root):
+                with self.assertRaisesRegex(tls_backend.TlsBackendUnavailable, "无效路径"):
+                    tls_backend.install_bundled(root / "cache")
+            self.assertFalse((root / "escape.py").exists())
 
 
 class FakeRawResponse:

@@ -19,6 +19,8 @@ if ($LASTEXITCODE -ne 0 -or $lockVersions.Count -ne 2 -or
 if ($LASTEXITCODE -ne 0) { throw 'PyInstaller failed' }
 $stage = Join-Path $projectRoot '.publish\dist\FetchDock'
 Copy-Item -LiteralPath 'browser_ext' -Destination $stage -Recurse -Force
+& $Python release/pack_tls_backend.py (Join-Path $stage 'tls-backend.zip')
+if ($LASTEXITCODE -ne 0) { throw 'TLS backend packaging failed' }
 New-Item -ItemType Directory -Path "$stage\bin","$stage\licenses" -Force | Out-Null
 foreach ($tool in @('ffmpeg.exe','ffprobe.exe','yt-dlp.exe','FFmpeg-LICENSE.txt','yt-dlp-LICENSE.txt','yt-dlp-THIRD_PARTY_LICENSES.txt')) {
     Copy-Item -LiteralPath (Join-Path 'bin' $tool) -Destination "$stage\bin" -Force

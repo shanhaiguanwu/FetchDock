@@ -124,7 +124,8 @@ FetchDock/
 | --- | --- | --- |
 | 源码运行 | AES-128 加密 HLS | 执行 `python -m pip install -r requirements.txt`。 |
 | 源码运行 | 媒体转封装和视频站点下载 | 将 FFmpeg、ffprobe 和 yt-dlp 放入项目 `bin/` 或加入 `PATH`。 |
-| 源码运行 | 可选的 TLS 后端 | 为运行 FetchDock 的解释器安装 `curl_cffi`，在界面开启「TLS 指纹伪装」。2.0.8 Windows 发行包使用标准库 TLS 后端。 |
+| Windows 发行包 | 可选的 TLS 后端 | 默认使用标准库 TLS。勾选「TLS 指纹伪装」时，FetchDock 离线安装随包提供的组件并启用。取消勾选后，新请求恢复标准库 TLS。 |
+| 源码运行 | 可选的 TLS 后端 | 为运行 FetchDock 的解释器安装 `curl_cffi`，再在界面开启「TLS 指纹伪装」。 |
 
 ## 本机文件与凭据
 

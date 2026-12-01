@@ -37,10 +37,10 @@ class UpdateTests(unittest.TestCase):
         releases = [release("2.0.3"), release("2.0.9"), release("1.9.9"),
             dict(release("9.0.0"), draft=True), dict(release("8.0.0"), prerelease=True),
             {"tag_name": "FileLens-v20.0.0"}, {"tag_name": "FetchDock-v../evil"}]
-        selected = updater.select_release(releases)
+        selected = updater.select_release(releases, current="2.0.8")
         self.assertEqual(selected["version"], "2.0.9")
         self.assertEqual(selected["url"], updater.API + "/releases/assets/123")
-        self.assertIsNone(updater.select_release([release("2.0.1")]))
+        self.assertIsNone(updater.select_release([release("2.0.1")], current="2.0.8"))
         self.assertEqual(updater.version_tuple("2.0.2"), updater.version_tuple("2.0.2.0"))
 
     def test_requires_uploaded_asset_size_and_digest(self):

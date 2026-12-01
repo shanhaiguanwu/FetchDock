@@ -15,6 +15,7 @@
 | 桌面界面和回环桥接 | `tkinter` 与 `http.server.ThreadingHTTPServer` |
 | 更新检查与安装包校验 | `urllib.request`、`json` 与 `hashlib` |
 | 2.0.7 Windows 发行包 | 内置 CPython、Tcl/Tk、`pycryptodome`、FFmpeg、ffprobe 与 yt-dlp。 |
+| Windows 发行包的可选 TLS 后端 | 构建时锁定组件版本及 SHA-256。用户开启后从安装包离线安装，关闭后新请求使用标准库 TLS。 |
 | 源码运行的可选 TLS 后端 | 在同一 Python 环境安装 `curl_cffi`，并通过界面显式开启。 |
 
 ## 取舍与验证

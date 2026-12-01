@@ -2,7 +2,7 @@
 
 ## 准备环境
 
-1. 使用带 tkinter 的 Python 3.13 x64。安装打包与媒体解密依赖 `python -m pip install -r requirements.txt -r release/requirements-build.txt`，运行扩展测试时再执行 `npm ci`。
+1. 使用带 tkinter 的 Python 3.13 x64。安装打包与媒体解密依赖 `python -m pip install -r requirements.txt -r release/requirements-build.txt`，运行扩展测试时再执行 `npm ci`。构建时按 `release/requirements-tls-win-x64.txt` 校验并打包 Windows x64 TLS 组件。首次启用时，安装版会离线安装该组件。
 2. 将 `ffmpeg.exe`、`ffprobe.exe`、`yt-dlp.exe`、`FFmpeg-LICENSE.txt`、`yt-dlp-LICENSE.txt` 和 `yt-dlp-THIRD_PARTY_LICENSES.txt` 放入 `bin/`。2.0.7 使用 FFmpeg 9.0.2 Gyan Essentials 与 yt-dlp 2026.10.26，来源见[第三方组件清单](THIRD_PARTY.md)。
 3. 安装 Inno Setup 7.1.1 x64。构建脚本默认从 `.publish/tools/InnoSetup/ISCC.exe` 读取编译器，也可以通过 `-Iscc` 指定实际路径。
 4. 在仓库根目录运行 `./release/build.ps1 -Python (Get-Command python).Source -Iscc '<ISCC.exe 的完整路径>'`。

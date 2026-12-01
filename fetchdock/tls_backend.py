@@ -4,7 +4,7 @@
 据此直接返回 403/503 拦截页。`curl_cffi` 能模拟主流浏览器的指纹。
 
 设计边界（见 docs/adr/0001-zero-dependency.md）：
-  - **默认关闭**，且不在发行包里。未安装或未启用时，`http_open()` 完全走 urllib。
+  - **默认关闭**，Windows 发行包在用户启用时离线安装。未启用时，`http_open()` 完全走 urllib。
   - 导入只发生在 `available()` / `open_request()` 内部，模块顶层不 import，
     保证未安装时 `import tls_backend` 仍然成功。
   - 返回值适配成与 `http.client.HTTPResponse` 相同的鸭子类型接口
@@ -15,7 +15,16 @@
 仅使用标准库；`curl_cffi` 是可选依赖。
 """
 
+import hashlib
+import importlib
+import os
+import sys
+import tempfile
 import urllib.error
+import zipfile
+from pathlib import Path, PurePosixPath
+
+from .paths import APP_ROOT
 
 #: 支持的浏览器指纹；顺序即自动选择时的优先级
 IMPERSONATE = ("chrome", "edge", "safari", "firefox")
@@ -45,6 +54,61 @@ _impersonate = DEFAULT_IMPERSONATE
 
 class TlsBackendUnavailable(RuntimeError):
     """curl_cffi 未安装、版本不兼容或调用失败。调用方应退回 urllib。"""
+
+
+def install_bundled(cache_dir):
+    """Install the release payload in a private, content-versioned directory."""
+    payload = APP_ROOT / "tls-backend.zip"
+    try:
+        with payload.open("rb") as source:
+            version = hashlib.file_digest(source, "sha256").hexdigest()
+        cache_dir = Path(cache_dir).resolve()
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        destination = cache_dir / version
+        with zipfile.ZipFile(payload) as archive:
+            files = []
+            for entry in archive.infolist():
+                if entry.is_dir():
+                    continue
+                relative = PurePosixPath(entry.filename)
+                if (relative.is_absolute() or ".." in relative.parts or
+                        any("\\" in part or ":" in part for part in relative.parts)):
+                    raise TlsBackendUnavailable("TLS 组件包包含无效路径。")
+                files.append(entry)
+            if not files:
+                raise TlsBackendUnavailable("TLS 组件包为空。")
+            if not destination.is_dir():
+                with tempfile.TemporaryDirectory(prefix=".tls-", dir=cache_dir) as work:
+                    site = Path(work) / "site"
+                    site.mkdir()
+                    archive.extractall(site, files)
+                    try:
+                        site.rename(destination)
+                    except FileExistsError:
+                        if not destination.is_dir():
+                            raise
+            # Verify files before adding native modules to the import path.
+            for entry in files:
+                local = destination / entry.filename
+                if local.resolve() != local.absolute():
+                    raise TlsBackendUnavailable("TLS 组件缓存包含无效路径。")
+                with local.open("rb") as saved, archive.open(entry) as original:
+                    if (hashlib.file_digest(saved, "sha256").digest() !=
+                            hashlib.file_digest(original, "sha256").digest()):
+                        raise TlsBackendUnavailable("TLS 组件缓存的文件校验失败。")
+    except (OSError, zipfile.BadZipFile) as exc:
+        raise TlsBackendUnavailable("无法安装随包提供的 TLS 组件。") from exc
+    directory = os.fspath(destination)
+    if directory not in sys.path:
+        sys.path.append(directory)
+        importlib.invalidate_caches()
+    try:
+        importlib.import_module("curl_cffi")
+    except (ImportError, OSError) as exc:
+        sys.path.remove(directory)
+        detail = exc.name if isinstance(exc, ImportError) else None
+        suffix = "（%s）" % detail if detail else ""
+        raise TlsBackendUnavailable("TLS 组件安装后无法加载" + suffix + "。") from exc
 
 
 def available():
@@ -308,6 +372,8 @@ def is_block_response(status, headers=None, body=b""):
 def hint_text():
     """给界面用的安装/启用提示。"""
     if not available():
+        if getattr(sys, "frozen", False) and (APP_ROOT / "tls-backend.zip").is_file():
+            return "可在设置中启用「TLS 指纹伪装」，由 FetchDock 离线安装可选组件后重试。"
         return ("该站点疑似启用了反爬拦截（Cloudflare 等）。可安装可选依赖 curl_cffi "
                 "并在设置中启用「TLS 指纹伪装」后重试：pip install curl_cffi")
     if not _enabled:

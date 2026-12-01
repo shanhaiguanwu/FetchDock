@@ -325,9 +325,9 @@ class DownloaderApp(tk.Tk):
                   style="Small.TLabel").pack(anchor="w")
         ttk.Button(self.bridge_panel, text="安装说明",
                    command=self._show_bridge_help).pack(anchor="w", pady=(4, 0))
-        # 可选能力：TLS 指纹伪装（依赖 curl_cffi，默认关闭且不随发行包提供）
+        # 可选 TLS 后端由用户显式启用。
         self.tls_var = tk.BooleanVar(value=bool(self._cfg.get("tls_impersonate", False)))
-        ttk.Checkbutton(self.bridge_panel, text="TLS 指纹伪装（需 curl_cffi）",
+        ttk.Checkbutton(self.bridge_panel, text="TLS 指纹伪装",
                         variable=self.tls_var,
                         command=self._on_tls_toggle).pack(anchor="w", pady=(6, 0))
         self.tls_status_var = tk.StringVar(value="")
@@ -1021,20 +1021,24 @@ class DownloaderApp(tk.Tk):
                 pass
 
     def _apply_tls_backend(self):
-        """把界面开关同步到 tls_backend；依赖缺失时自动关回去并说明原因。"""
-        want = bool(self.tls_var.get())
-        if want and not tls_backend.set_enabled(True):
-            self.tls_var.set(False)
+        """在用户启用时准备可选后端，取消勾选后恢复默认后端。"""
+        if not self.tls_var.get():
             tls_backend.set_enabled(False)
-            hint = ("此安装版未内置 TLS 指纹后端" if getattr(sys, "frozen", False) else
-                    "当前 Python 未安装 curl_cffi")
-            self.tls_status_var.set(hint)
+            self.tls_status_var.set("未启用（使用系统默认 TLS）")
             return
-        tls_backend.set_enabled(want)
-        if want:
-            self.tls_status_var.set("已启用（指纹：%s）" % tls_backend.impersonate())
-        else:
-            self.tls_status_var.set("未启用（使用系统默认 TLS 指纹）")
+        try:
+            if getattr(sys, "frozen", False) and not tls_backend.available():
+                self.tls_status_var.set("正在离线安装 TLS 组件…")
+                self.update_idletasks()
+                tls_backend.install_bundled(Path(APP_DATA_DIR) / "tls-backend")
+            if not tls_backend.set_enabled(True):
+                raise tls_backend.TlsBackendUnavailable("当前 Python 未安装 curl_cffi")
+        except tls_backend.TlsBackendUnavailable as exc:
+            tls_backend.set_enabled(False)
+            self.tls_var.set(False)
+            self.tls_status_var.set(str(exc))
+            return
+        self.tls_status_var.set("已启用（指纹：%s）" % tls_backend.impersonate())
 
     def _on_tls_toggle(self):
         self._apply_tls_backend()
