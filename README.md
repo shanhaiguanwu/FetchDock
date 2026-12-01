@@ -4,7 +4,7 @@
 
 本机多线程下载器与网盘浏览器助手。扩展已整合 LinkSwift 的网盘适配：在网页勾选文件后点击推送，即可启动桌面下载器、获取直链并添加任务，**无需篡改猴或脚本猫**。
 
-当前桌面版为 **2.0.6**。桌面版可搭配 Edge / Chrome 扩展使用，本地桥接仅监听 `127.0.0.1`。纯浏览器版使用浏览器的下载功能管理文件。
+当前桌面版为 **2.0.7**。桌面版可搭配 Edge / Chrome 扩展使用，本地桥接仅监听 `127.0.0.1`。纯浏览器版使用浏览器的下载功能管理文件。
 
 ## 功能
 
@@ -27,11 +27,11 @@
 
 在项目目录运行 `powershell -File release/build-browser-only.ps1`，可单独生成纯浏览器版 ZIP 到 `.publish/artifacts`。
 
-[Windows x64 2.0.6 下载与校验](https://github.com/shanhaiguanwu/FetchDock/releases/tag/FetchDock-v2.0.6) · [纯浏览器版 2.0.5 下载与校验](https://github.com/shanhaiguanwu/FetchDock/releases/tag/FetchDock-browser-v2.0.5) · [安装及扩展接入](release/INSTALL.md) · [Windows 打包](release/BUILD.md)
+[Windows x64 2.0.7 下载与校验](https://github.com/shanhaiguanwu/FetchDock/releases/tag/FetchDock-v2.0.7) · [纯浏览器版 2.0.5 下载与校验](https://github.com/shanhaiguanwu/FetchDock/releases/tag/FetchDock-browser-v2.0.5) · [安装及扩展接入](release/INSTALL.md) · [Windows 打包](release/BUILD.md)
 
-FetchDock 从 `Codex_workspace` 迁入此仓库。迁移前构建的桌面安装包仍从[旧发行页](https://github.com/shanhaiguanwu/Codex_workspace/releases)检查更新。独立仓库的后续构建使用本仓库的 Releases。
+FetchDock 2.0.7 起从独立仓库检查更新。2.0.6 及更早的桌面版仍查询[旧发行页](https://github.com/shanhaiguanwu/Codex_workspace/releases)，可手动下载 2.0.7 安装包覆盖安装来切换更新来源。
 
-[2.0.6 更新记录](release/RELEASE-2.0.6.md) · [2.0.5 更新记录](release/RELEASE-2.0.5.md) · [2.0.4 更新记录](release/RELEASE-2.0.4.md) · [2.0.2 更新记录](release/RELEASE-2.0.2.md) · [2.0.2 验证记录](release/VERIFICATION-2.0.2.md)
+[2.0.7 更新记录](release/RELEASE-2.0.7.md) · [2.0.6 更新记录](release/RELEASE-2.0.6.md) · [2.0.5 更新记录](release/RELEASE-2.0.5.md) · [2.0.4 更新记录](release/RELEASE-2.0.4.md) · [2.0.2 更新记录](release/RELEASE-2.0.2.md) · [2.0.2 验证记录](release/VERIFICATION-2.0.2.md)
 
 ## 首次部署
 

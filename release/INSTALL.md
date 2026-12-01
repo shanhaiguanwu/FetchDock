@@ -1,4 +1,4 @@
-# FetchDock 2.0.6 Windows x64
+# FetchDock 2.0.7 Windows x64
 
 运行安装程序后，从开始菜单启动 FetchDock。已包含 Python、tkinter、加密 HLS 依赖、ffmpeg、ffprobe 和 yt-dlp，无需另装 Python 或 Node.js。
 
@@ -14,9 +14,9 @@
 
 ## 自动更新
 
-桌面程序启动 15 秒后检查更新，运行中每 6 小时检查一次，也可以点击底部「检查更新」。从 2.0.6 起，更新器优先匿名访问公开 Release。此前发布的 2.0.5 安装包检查更新时仍使用 GitHub 凭据，可从发布页下载安装包覆盖升级。
+桌面程序启动 15 秒后检查更新，运行中每 6 小时检查一次，也可以点击底部「检查更新」。更新器优先匿名访问公开 Release。
 
-独立仓库的构建从 `shanhaiguanwu/FetchDock` 检查更新。迁移前发布的安装包继续访问 `shanhaiguanwu/Codex_workspace`。安装独立仓库后续发布的桌面版本即可切换更新来源。
+从 2.0.7 起，桌面版从 `shanhaiguanwu/FetchDock` 检查更新。2.0.6 及更早的安装包继续访问 `shanhaiguanwu/Codex_workspace`。手动下载 2.0.7 覆盖安装即可切换更新来源。
 
 需要凭据时，更新器可复用本机已有的 GitHub Git 登录凭据。也可以在「更新凭据」中输入仅限更新源仓库、Contents 只读权限的细粒度令牌，Windows DPAPI 会在本机加密保存。
 
