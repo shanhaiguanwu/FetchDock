@@ -474,8 +474,8 @@ class DownloaderApp(tk.Tk):
 
     def _set_update_token(self):
         value = TextPrompt("GitHub 更新凭据",
-            "输入仅限 shanhaiguanwu/Codex_workspace、Contents 只读权限的 GitHub 令牌。\n"
-            "令牌由 Windows 加密保存，不会传给浏览器扩展。\n已有 Git 登录凭据时无需填写。",
+            "更新优先使用匿名访问。需要认证时，可输入仅限此仓库、Contents 只读权限的 GitHub 令牌。\n"
+            "令牌由 Windows 在本机加密保存。",
             show="*", parent=self).result
         if value:
             try:
@@ -497,8 +497,7 @@ class DownloaderApp(tk.Tk):
 
         def work():
             try:
-                token = updater.get_token()
-                release = updater.check_release(token=token)
+                release = updater.check_release()
                 if release is None:
                     self._update_events.put(("latest", None))
                     return
@@ -507,7 +506,7 @@ class DownloaderApp(tk.Tk):
                 if automatic and failed.exists() and failed.read_text(encoding="ascii").strip() == release["version"]:
                     raise updater.UpdateError("此版本上次安装失败，已停止自动重试。请查看安装日志后点击“检查更新”重试。")
                 self._update_events.put(("downloading", release["version"]))
-                path = updater.download_release(release, root, token=token)
+                path = updater.download_release(release, root)
                 self._update_events.put(("ready", (release, path)))
             except updater.UpdateError as error:
                 self._update_events.put(("error", str(error)))

@@ -1,4 +1,4 @@
-"""Private GitHub updates; credentials stay on the desktop, never in the extension."""
+"""Download and verify FetchDock updates from GitHub Releases."""
 import ctypes
 from ctypes import wintypes
 import hashlib
@@ -89,7 +89,7 @@ def get_token(path=TOKEN_FILE):
                 return fields["password"]
         except (OSError, subprocess.TimeoutExpired):
             pass
-    raise UpdateError("私有仓库需要登录：请在“更新凭据”中配置仅限此仓库的只读 GitHub 令牌。")
+    raise UpdateError("GitHub 拒绝匿名访问，请在“更新凭据”中配置仅限此仓库的只读令牌。")
 
 
 class SafeRedirect(urllib.request.HTTPRedirectHandler):
@@ -104,20 +104,32 @@ class SafeRedirect(urllib.request.HTTPRedirectHandler):
         return redirected
 
 
-def open_github(url, token, binary=False):
+def open_github(url, token=None, binary=False):
     parsed = urllib.parse.urlsplit(url)
     base = "/repos/" + REPOSITORY + "/releases"
     if (parsed.scheme != "https" or parsed.netloc != "api.github.com" or parsed.fragment
             or not (parsed.path == base or re.fullmatch(re.escape(base) + r"/assets/\d+", parsed.path))):
         raise UpdateError("更新请求地址无效。")
-    request = urllib.request.Request(url, headers={"Authorization": "Bearer " + token,
-        "Accept": "application/octet-stream" if binary else "application/vnd.github+json",
-        "User-Agent": "FetchDock/" + VERSION, "Cache-Control": "no-cache"})
+    headers = {"Accept": "application/octet-stream" if binary else "application/vnd.github+json",
+        "User-Agent": "FetchDock/" + VERSION, "Cache-Control": "no-cache"}
+    if token:
+        headers["Authorization"] = "Bearer " + token
+    request = urllib.request.Request(url, headers=headers)
     try:
         return urllib.request.build_opener(SafeRedirect()).open(request, timeout=60)
     except urllib.error.HTTPError as error:
         if error.code in (401, 403, 404):
-            raise UpdateError("无法访问私有更新仓库，请检查 GitHub 凭据是否过期或缺少仓库 Contents 读取权限。") from None
+            if token is None:
+                rate_limited = (error.headers or {}).get("X-RateLimit-Remaining") == "0"
+                error.close()
+                try:
+                    saved_token = get_token()
+                except UpdateError:
+                    if rate_limited:
+                        raise UpdateError("GitHub 匿名访问已达限额，请稍后重试或配置更新凭据。") from None
+                    raise
+                return open_github(url, saved_token, binary)
+            raise UpdateError("无法访问更新仓库，请检查 GitHub 凭据是否过期或缺少仓库 Contents 读取权限。") from None
         raise UpdateError("更新服务暂时不可用，请稍后重试。") from None
     except (urllib.error.URLError, TimeoutError):
         raise UpdateError("更新检查网络连接失败，请稍后重试。") from None
@@ -152,7 +164,6 @@ def select_release(releases, current=VERSION):
 
 
 def check_release(current=VERSION, token=None):
-    token = token or get_token()
     releases = []
     url = API + "/releases?per_page=100"
     while url:
@@ -191,7 +202,6 @@ def download_release(release, install_dir, token=None):
     destination = cache / release["name"]
     if verify_installer(destination, release):
         return destination
-    token = token or get_token()
     descriptor, temporary = tempfile.mkstemp(dir=cache, prefix="download-", suffix=".part")
     try:
         total = 0

@@ -1,4 +1,4 @@
-"""Security and lifecycle checks for private-repository automatic updates."""
+"""Security and lifecycle checks for GitHub release updates."""
 import hashlib
 import io
 import json
@@ -9,6 +9,7 @@ import threading
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
+import urllib.error
 import urllib.request
 
 import updater
@@ -77,6 +78,44 @@ class UpdateTests(unittest.TestCase):
             self.assertEqual(updater.check_release(token="fixture")["version"], NEXT)
         self.assertEqual(request.call_count, 2)
 
+    def test_public_update_checks_and_downloads_without_reading_credentials(self):
+        metadata = io.BytesIO(json.dumps([release()]).encode())
+        metadata.headers = {}
+        with tempfile.TemporaryDirectory() as directory, \
+                patch("updater.get_token") as credentials, \
+                patch("updater.urllib.request.build_opener") as opener:
+            opener.return_value.open.side_effect = [metadata, io.BytesIO(b"installer fixture")]
+            selected = updater.check_release()
+            path = updater.download_release(selected, directory)
+            self.assertEqual(path.read_bytes(), b"installer fixture")
+            credentials.assert_not_called()
+            requests = [call.args[0] for call in opener.return_value.open.call_args_list]
+            self.assertEqual([request.get_header("Authorization") for request in requests], [None, None])
+            self.assertEqual(requests[1].get_header("Accept"), "application/octet-stream")
+
+    def test_anonymous_access_denial_retries_with_saved_credentials(self):
+        url = updater.API + "/releases/assets/123"
+        denied = urllib.error.HTTPError(url, 404, "Not Found", {}, io.BytesIO(b""))
+        with patch("updater.get_token", return_value="fixture") as credentials, \
+                patch("updater.urllib.request.build_opener") as opener:
+            opener.return_value.open.side_effect = [denied, io.BytesIO(b"installer fixture")]
+            with updater.open_github(url, binary=True) as response:
+                self.assertEqual(response.read(), b"installer fixture")
+            credentials.assert_called_once_with()
+            first, retry = [call.args[0] for call in opener.return_value.open.call_args_list]
+            self.assertIsNone(first.get_header("Authorization"))
+            self.assertEqual(retry.get_header("Authorization"), "Bearer fixture")
+            self.assertEqual(retry.get_header("Accept"), "application/octet-stream")
+
+    def test_anonymous_rate_limit_gives_retry_guidance_without_saved_credentials(self):
+        url = updater.API + "/releases"
+        denied = urllib.error.HTTPError(url, 403, "Forbidden", {"X-RateLimit-Remaining": "0"}, io.BytesIO(b""))
+        with patch("updater.get_token", side_effect=updater.UpdateError("No token")), \
+                patch("updater.urllib.request.build_opener") as opener:
+            opener.return_value.open.side_effect = denied
+            with self.assertRaisesRegex(updater.UpdateError, "匿名访问已达限额"):
+                updater.open_github(url)
+
     def test_download_checks_bytes_and_reuses_verified_cache(self):
         with tempfile.TemporaryDirectory() as directory:
             selected = updater.select_release([release()])
@@ -135,7 +174,7 @@ class UpdateTests(unittest.TestCase):
             app._update_busy, app._pending_update = False, None
             app._update_events, app.update_status = queue.Queue(), Mock()
             with patch("gui.sys.executable", str(root / "FetchDock.exe")), \
-                    patch("gui.updater.get_token", return_value="fixture"), \
+                    patch("gui.updater.get_token", side_effect=AssertionError("GUI should defer credentials to the updater")), \
                     patch("gui.updater.check_release", return_value=updater.select_release([release()])), \
                     patch("gui.updater.download_release", return_value=root / "fixture.exe") as download, \
                     patch("gui.threading.Thread", side_effect=lambda target, **kwargs: SimpleNamespace(start=target)):

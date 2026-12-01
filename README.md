@@ -2,11 +2,11 @@
 
 [返回项目目录](../README.md)
 
-已发布的 Windows 安装包与便携版见 [GitHub Releases](https://github.com/shanhaiguanwu/Codex_workspace/releases)。安装包已包含 Python、tkinter 与视频工具，默认安装到 `D:\Program Files\FetchDock`。安装时可从已检测到的 Edge / Chrome 中选择浏览器，自动注册启动器并打开扩展管理页。安装、私有仓库凭据与自动更新见 [release/INSTALL.md](release/INSTALL.md)。源码运行方式如下。
+已发布的 Windows 安装包与便携版见 [GitHub Releases](https://github.com/shanhaiguanwu/Codex_workspace/releases)。安装包已包含 Python、tkinter 与视频工具，默认安装到 `D:\Program Files\FetchDock`。安装时可从已检测到的 Edge / Chrome 中选择浏览器，自动注册启动器并打开扩展管理页。桌面安装和自动更新见[安装说明](release/INSTALL.md)。
 
 本机多线程下载器与网盘浏览器助手。扩展已整合 LinkSwift 的网盘适配：在网页勾选文件后点击推送，即可启动桌面下载器、获取直链并添加任务，**无需篡改猴或脚本猫**。
 
-版本：**2.0.5**。运行方式：Windows 桌面程序 + Edge/Chrome 扩展；本地桥接仅监听 127.0.0.1。
+当前版本为 **2.0.5**。桌面版可搭配 Edge / Chrome 扩展使用，本地桥接仅监听 `127.0.0.1`。纯浏览器版使用浏览器的下载功能管理文件。
 
 ## 功能
 
@@ -29,7 +29,7 @@
 
 在项目目录运行 `powershell -File release/build-browser-only.ps1`，可单独生成纯浏览器版 ZIP 到 `.publish/artifacts`。
 
-[GitHub Releases](https://github.com/shanhaiguanwu/Codex_workspace/releases) · [2.0.2 公开下载与校验](https://github.com/shanhaiguanwu/shanhaiguanwu.github.io/releases/tag/FetchDock-v2.0.2) · [安装及扩展接入](release/INSTALL.md) · [Windows 打包](release/BUILD.md)
+[Windows x64 2.0.5 下载与校验](https://github.com/shanhaiguanwu/Codex_workspace/releases/tag/FetchDock-v2.0.5) · [纯浏览器版 2.0.5 下载与校验](https://github.com/shanhaiguanwu/Codex_workspace/releases/tag/FetchDock-browser-v2.0.5) · [安装及扩展接入](release/INSTALL.md) · [Windows 打包](release/BUILD.md)
 
 [2.0.5 更新记录](release/RELEASE-2.0.5.md) · [2.0.4 更新记录](release/RELEASE-2.0.4.md) · [2.0.2 更新记录](release/RELEASE-2.0.2.md) · [2.0.2 验证记录](release/VERIFICATION-2.0.2.md)
 
@@ -62,7 +62,7 @@ cd Codex_workspace/FetchDock
 python gui.py
 ```
 
-仓库目前为私有仓库，克隆和下载需要具有仓库访问权限。全部生成的扩展代码与依赖已经提交，**运行时不需要 Node.js，也不需要构建扩展**。
+仓库可以匿名克隆。桌面配套扩展的代码和依赖已经提交，可直接加载 `browser_ext`。
 
 ## 日常使用
 
