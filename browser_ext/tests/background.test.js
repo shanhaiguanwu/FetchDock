@@ -91,6 +91,11 @@ function loadBackground(missingHost = false, scanReply = { ok: true, resources: 
       chrome.downloads = granted ? downloads : undefined;
       (granted ? permissionAdded : permissionRemoved)({ permissions: ["downloads"] });
     },
+    response(url, responseHeaders, details = {}) {
+      headersReceived({ tabId: 123, method: "GET", type: "xmlhttprequest", statusCode: 200,
+        url, responseHeaders: Object.entries(responseHeaders).map(([name, value]) => ({ name, value })),
+        ...details });
+    },
     async capture(overrides = {}, method = "GET", redirect = false) {
       const url = "https://example.test/file";
       const finalUrl = redirect ? "https://cdn.example.test/file" : url;
@@ -212,11 +217,36 @@ test("missing content scripts report a scan error instead of a successful empty 
 
 test("resource scans include buffered network resources before the storage flush", async () => {
   const background = loadBackground(false, null);
-  background.maybeRecord(123, "https://example.test/file.bin", null);
+  background.response("https://example.test/file.bin", { "content-type": "application/octet-stream" });
   const result = await background.request({ type: "getResources", tabId: 123 });
   assert.equal(result.ok, true);
   assert.equal(result.merged.length, 1);
   assert.equal(result.merged[0].url, "https://example.test/file.bin");
+});
+
+test("sniffer prefers usable GET attachments and ignores HTML, media fragments and POST responses", async () => {
+  const source = "https://example.test/export?id=1";
+  const background = loadBackground(false, { ok: true, resources: [
+    { url: source, category: "file", name: "export", primary: true },
+  ] });
+  background.response(source, {
+    "content-disposition": "attachment; filename*=UTF-8''%E6%8A%A5%E8%A1%A8.zip",
+    "content-type": "application/zip",
+    "content-length": "100",
+    "content-range": "bytes 30-129/500",
+  }, { type: "main_frame", statusCode: 206 });
+  background.response("https://example.test/chunk.ts", { "content-type": "video/mp2t" });
+  background.response("https://example.test/chunk.m4s", { "content-type": "video/mp4" });
+  background.response("https://example.test/error.zip", { "content-type": "text/html" });
+  background.response("https://example.test/post.zip", { "content-type": "application/zip" }, { method: "POST" });
+  background.response("https://example.test/missing.zip", { "content-type": "application/zip" }, { statusCode: 404 });
+  const result = await background.request({ type: "getResources", tabId: 123 });
+  assert.equal(result.merged.length, 1);
+  assert.equal(result.merged[0].name, "报表.zip");
+  assert.equal(result.merged[0].size, 500);
+  assert.equal(result.merged[0].category, "archive");
+  assert.equal(result.merged[0].from, "both");
+  assert.equal(result.merged[0].primary, true);
 });
 
 test("automatically hands an observed GET redirect to the desktop before canceling the browser download", async () => {

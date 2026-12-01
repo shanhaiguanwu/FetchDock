@@ -1026,7 +1026,9 @@ class DownloaderApp(tk.Tk):
         if want and not tls_backend.set_enabled(True):
             self.tls_var.set(False)
             tls_backend.set_enabled(False)
-            self.tls_status_var.set("未安装 curl_cffi：pip install curl_cffi 后可启用")
+            hint = ("此安装版未内置 TLS 指纹后端" if getattr(sys, "frozen", False) else
+                    "当前 Python 未安装 curl_cffi")
+            self.tls_status_var.set(hint)
             return
         tls_backend.set_enabled(want)
         if want:

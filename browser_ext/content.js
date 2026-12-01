@@ -39,7 +39,7 @@
     var blobHint = false;
     var LIMIT = 500;
 
-    function add(url, category, name, from) {
+    function add(url, category, name, primary) {
       if (!usable(url) || seen[url] || out.length >= LIMIT) return;
       seen[url] = true;
       out.push({
@@ -47,7 +47,8 @@
         category: category || S.classify(url),
         name: name || S.filenameFromUrl(url),
         size: 0,
-        from: from || "dom",
+        from: "dom",
+        primary: primary,
       });
     }
 
@@ -62,18 +63,35 @@
       var hasDl = a.hasAttribute("download");
       if (S.isDownloadable(href) || hasDl) {
         var dlName = (a.getAttribute("download") || "").trim();
-        add(href, cat, dlName, "dom");
+        add(href, cat, dlName, true);
       }
     }
 
     // shortcut: scan rendered Hub files only; use paginated Hub listing for whole-repository downloads.
     if (location.hostname === "huggingface.co" &&
         /^\/(?:datasets\/|spaces\/)?[^/]+\/[^/]+\/tree\//.test(location.pathname)) {
-      return { ok: true, resources: out, blobHint: false,
+      return { ok: true, resources: out, blobHint: false, limited: out.length === LIMIT,
         pageUrl: location.href, title: document.title || "" };
     }
 
-    // 2) 图片（跳过小图标）
+    // 2) 视频 / 音频（含 <source> 子元素；blob: 说明是 MSE 流，交给嗅探）
+    var medias = document.querySelectorAll("video, audio");
+    for (var k = 0; k < medias.length && out.length < LIMIT; k++) {
+      var v = medias[k];
+      function mediaCategory(url) {
+        return S.classify(url) === "stream" ? "stream" : v.tagName.toLowerCase();
+      }
+      var vsrc = toAbs(v.currentSrc || v.getAttribute("src") || "");
+      if (vsrc && vsrc.indexOf("blob:") === 0) blobHint = true;
+      if (usable(vsrc)) add(vsrc, mediaCategory(vsrc), "", true);
+      var sources = v.querySelectorAll("source[src]");
+      for (var m = 0; m < sources.length && out.length < LIMIT; m++) {
+        var ssrc = toAbs(sources[m].getAttribute("src"));
+        if (usable(ssrc)) add(ssrc, mediaCategory(ssrc), "", true);
+      }
+    }
+
+    // 3) 图片（跳过小图标）
     var imgs = document.querySelectorAll("img");
     for (var j = 0; j < imgs.length && out.length < LIMIT; j++) {
       var img = imgs[j];
@@ -82,22 +100,7 @@
       if (!usable(src)) continue;
       var w = img.naturalWidth || img.width || 0;
       if (w > 0 && w < 64) continue;
-      add(src, "image", (img.alt || "").trim(), "dom");
-    }
-
-    // 3) 视频 / 音频（含 <source> 子元素；blob: 说明是 MSE 流，交给嗅探）
-    var medias = document.querySelectorAll("video, audio");
-    for (var k = 0; k < medias.length && out.length < LIMIT; k++) {
-      var v = medias[k];
-      var vcat = v.tagName === "VIDEO" ? "video" : "audio";
-      var vsrc = toAbs(v.currentSrc || v.getAttribute("src") || "");
-      if (vsrc && vsrc.indexOf("blob:") === 0) blobHint = true;
-      if (usable(vsrc)) add(vsrc, vcat, "", "dom");
-      var sources = v.querySelectorAll("source[src]");
-      for (var m = 0; m < sources.length && out.length < LIMIT; m++) {
-        var ssrc = toAbs(sources[m].getAttribute("src"));
-        if (usable(ssrc)) add(ssrc, vcat, "", "dom");
-      }
+      add(src, "image", "", false);
     }
 
     // 4) 预加载资源
@@ -106,7 +109,7 @@
     for (var n = 0; n < pres.length && out.length < LIMIT; n++) {
       var href2 = toAbs(pres[n].getAttribute("href"));
       if (usable(href2) && S.isDownloadable(href2)) {
-        add(href2, S.classify(href2), "", "dom");
+        add(href2, S.classify(href2), "", false);
       }
     }
 
@@ -114,6 +117,7 @@
       ok: true,
       resources: out,
       blobHint: blobHint,
+      limited: out.length === LIMIT,
       pageUrl: location.href,
       title: document.title || "",
     };

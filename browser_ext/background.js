@@ -416,45 +416,55 @@ chrome.action.onClicked.addListener((tab) => {
 // ===========================================================================
 
 const sniffBuf = new Map(); // tabId -> Map(url -> item)
+const changedSniffTabs = new Set();
 let flushTimer = null;
 
-function maybeRecord(tabId, url, hdr) {
-  if (!/^https?:/i.test(url)) return;
-  if (/^https?:\/\/(127\.0\.0\.1|localhost)[:/]/i.test(url)) return;
-  const cat = S.classify(url);
-  let take = S.DOWNLOADABLE_CATS.indexOf(cat) >= 0;
-  if (!take && hdr) {
-    const ct = (hdr.ctype || "").toLowerCase();
-    const cd = (hdr.cdisp || "").toLowerCase();
-    if (ct.indexOf("video/") === 0 || ct.indexOf("audio/") === 0) {
-      take = true;
-    } else if (cd.indexOf("attachment") >= 0) {
-      take = true;
-    }
+const SNIFF_LIMIT = 200;
+
+function attachmentName(disposition) {
+  const encoded = /(?:^|;)\s*filename\*\s*=\s*UTF-8'[^']*'([^;]+)/i.exec(disposition);
+  if (encoded) {
+    try { return decodeURIComponent(encoded[1].trim()); } catch (_) {}
   }
-  if (!take) return;
-  let m = sniffBuf.get(tabId);
-  if (!m) {
-    m = new Map();
-    sniffBuf.set(tabId, m);
+  const plain = /(?:^|;)\s*filename\s*=\s*(?:"([^"]*)"|([^;]+))/i.exec(disposition);
+  return plain ? (plain[1] ?? plain[2]).trim() : "";
+}
+
+function maybeRecord(tabId, url, headers) {
+  if (!/^https?:\/\//i.test(url)) return;
+  // The desktop's bridge is not a page resource.
+  if (/^http:\/\/127\.0\.0\.1:1679[0-7]\//.test(url) ||
+      /^http:\/\/127\.0\.0\.1:1678[89]\//.test(url)) return;
+  const type = (headers["content-type"] || "").split(";", 1)[0].trim().toLowerCase();
+  const disposition = headers["content-disposition"] || "";
+  const attachment = /^\s*attachment\b/i.test(disposition);
+  const ext = S.getExt(url);
+  if (/mpegurl|dash\+xml/.test(type) && S.classify(url) !== "stream") return;
+  if (!attachment && (["ts", "m2ts", "m4s", "cmfv", "cmfa", "aac"].includes(ext) ||
+      /^(?:video\/mp2t|video\/iso\.segment|audio\/iso\.segment)$/.test(type))) return;
+  if (!attachment && /(?:html|javascript|json|text\/css)/.test(type)) return;
+  const filename = attachment ? attachmentName(disposition).split(/[\\/]/).pop() : "";
+  const urlCategory = S.classify(url);
+  const media = /^(video|audio)\//.exec(type);
+  const category = urlCategory === "stream" ? "stream" :
+    (media?.[1] || S.classify(filename || url));
+  if (!attachment && !media && !S.DOWNLOADABLE_CATS.includes(category)) return;
+  const range = /^bytes \d+-\d+\/(\d+)$/i.exec(headers["content-range"] || "");
+  const size = Number(range?.[1] || headers["content-length"]) || 0;
+  let entries = sniffBuf.get(tabId);
+  if (!entries) {
+    entries = new Map();
+    sniffBuf.set(tabId, entries);
   }
-  const old = m.get(url);
-  if (old) {
-    if (hdr) {
-      if (hdr.size) old.size = hdr.size;
-      if (hdr.ctype) old.ctype = hdr.ctype;
-    }
-    return;
-  }
-  m.set(url, {
-    url: url,
-    category: cat,
-    size: (hdr && hdr.size) || 0,
-    ctype: (hdr && hdr.ctype) || "",
-    name: S.filenameFromUrl(url),
-    from: "sniff",
-    time: Date.now(),
+  const knownSize = size || entries.get(url)?.size || 0;
+  entries.delete(url);
+  entries.set(url, {
+    url, category, size: knownSize, name: filename || S.filenameFromUrl(url),
+    from: "sniff", primary: attachment || !!media || category === "stream",
+    attachmentName: filename,
   });
+  if (entries.size > SNIFF_LIMIT) entries.delete(entries.keys().next().value);
+  changedSniffTabs.add(tabId);
   scheduleFlush();
 }
 
@@ -462,7 +472,9 @@ function scheduleFlush() {
   if (flushTimer) return;
   flushTimer = setTimeout(async () => {
     flushTimer = null;
-    for (const tabId of Array.from(sniffBuf.keys())) {
+    const changed = Array.from(changedSniffTabs);
+    changedSniffTabs.clear();
+    for (const tabId of changed) {
       try {
         await flushTab(tabId);
       } catch (e) {
@@ -488,15 +500,13 @@ async function flushTab(tabId) {
   for (const it of cur) merged.set(it.url, it);
   for (const [u, it] of m) merged.set(u, it);
   let list = Array.from(merged.values());
-  if (list.length > 200) list = list.slice(-200);
-  await chrome.storage.session.set({ [key]: list });
+  if (list.length > SNIFF_LIMIT) list = list.slice(-SNIFF_LIMIT);
+  if (sniffBuf.get(tabId) === m) await chrome.storage.session.set({ [key]: list });
 }
 
 chrome.webRequest.onBeforeRequest.addListener(
   (d) => {
     if (captureEvents) recordCaptureRequest(d);
-    if (d.tabId < 0) return;
-    if (d.type !== "main_frame" && d.type !== "sub_frame") maybeRecord(d.tabId, d.url, null);
   },
   { urls: ["http://*/*", "https://*/*"], types: ["main_frame", "sub_frame", "media", "xmlhttprequest", "other"] }
 );
@@ -508,15 +518,10 @@ chrome.webRequest.onHeadersReceived.addListener(
       h[(hd.name || "").toLowerCase()] = hd.value || "";
     }
     if (captureEvents) recordCaptureResponse(d, h);
-    if (d.tabId < 0 || d.type === "main_frame" || d.type === "sub_frame") return;
-    let size = 0;
-    const cl = parseInt(h["content-length"] || "0", 10);
-    if (cl > 0) size = cl;
-    maybeRecord(d.tabId, d.url, {
-      ctype: h["content-type"] || "",
-      cdisp: h["content-disposition"] || "",
-      size: size,
-    });
+    if (d.tabId < 0 || d.method !== "GET" || ![200, 206].includes(d.statusCode)) return;
+    if ((d.type === "main_frame" || d.type === "sub_frame") &&
+        !/^\s*attachment\b/i.test(h["content-disposition"] || "")) return;
+    maybeRecord(d.tabId, d.url, h);
   },
   { urls: ["http://*/*", "https://*/*"], types: ["main_frame", "sub_frame", "media", "xmlhttprequest", "other"] },
   ["responseHeaders"]
@@ -565,14 +570,16 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
 
   if (msg.type === "getResources") {
+    if (!isOwnPage || !Number.isInteger(msg.tabId) || msg.tabId < 1) return;
     (async () => {
       const tabId = msg.tabId;
       let dom = [], blobHint = false, pageUrl = "", title = "";
-      let scanned = false;
+      let scanned = false, limited = false;
       try {
         const r = await chrome.tabs.sendMessage(tabId, { type: "tdm-scan" });
         if (r && r.ok) {
           scanned = true;
+          limited = !!r.limited;
           dom = r.resources || [];
           blobHint = !!r.blobHint;
           pageUrl = r.pageUrl || "";
@@ -591,9 +598,22 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       }
       sniff = S.dedupeResources([].concat(
         Array.from((sniffBuf.get(tabId) || new Map()).values()), sniff));
-      const merged = S.dedupeResources([].concat(dom, sniff));
+      const merged = new Map(dom.map(item => [item.url, item]));
+      for (const item of sniff) {
+        const existing = merged.get(item.url);
+        const classified = item.category === "stream" || existing?.category === "file";
+        merged.set(item.url, existing ? {
+          ...existing,
+          name: item.attachmentName || existing.name,
+          size: item.size || existing.size,
+          category: classified ? item.category : existing.category,
+          primary: !!(existing.primary || item.primary),
+          from: "both",
+        } : item);
+      }
       sendResponse({
-        ok: scanned || merged.length > 0, merged: merged, blobHint: blobHint,
+        ok: scanned || merged.size > 0, merged: Array.from(merged.values()), blobHint,
+        limited: limited || sniff.length >= SNIFF_LIMIT,
         error: scanned ? "" : "无法读取页面，请刷新原网页后重试，并检查扩展的站点访问权限。",
         pageUrl: pageUrl, title: title,
         sniffCount: sniff.length, domCount: dom.length,

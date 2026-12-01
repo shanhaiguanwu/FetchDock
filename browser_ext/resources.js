@@ -17,7 +17,10 @@
   var allItems = [];      // 全部资源（已去重）
   var filtered = [];      // 过滤后
   var pageUrl = "";
-  var hasSent = false;
+  var loading = false;
+  var sending = false;
+  var refreshPending = false;
+  var scanNotice = "";
 
   // 分组的展示顺序
   var GROUP_ORDER = ["stream", "video", "audio", "image", "archive",
@@ -27,7 +30,7 @@
   var TASK_POLL_MS = 2000;
   var taskTimer = 0;
   var taskBusy = false;
-  var tasksVisible = true;
+  var tasksVisible = false;
   var STATE_LABEL = { idle: "等待", probing: "探测中", running: "下载中", paused: "已暂停",
     merging: "合并中", done: "已完成", error: "出错", expired: "已过期", cancelled: "已取消",
     queued: "排队中" };
@@ -159,6 +162,13 @@
     var m = location.search.match(/[?&]tab=(\d+)/);
     tabId = m ? parseInt(m[1], 10) : 0;
     $("filter").addEventListener("input", render);
+    $("resource-type").addEventListener("change", render);
+    document.addEventListener("visibilitychange", function () {
+      if (!document.hidden) load();
+    });
+    chrome.storage?.onChanged.addListener(function (changes, area) {
+      if (area === "session" && changes["sniff:" + tabId] && !document.hidden) load();
+    });
     $("sel-all").addEventListener("click", function () {
       setCheckedAll(true);
     });
@@ -192,85 +202,83 @@
   }
 
   function load() {
+    if (loading || sending) {
+      refreshPending = true;
+      return;
+    }
+    refreshPending = false;
+    loading = true;
     var empty = $("empty");
     empty.textContent = "正在扫描…";
     empty.hidden = false;
-    $("list").innerHTML = "";
-    hasSent = false;
-    if (browserOnly) {
-      allItems = [];
-      filtered = [];
-      updateSendBtn();
-    }
-    chrome.runtime.sendMessage({ type: "getResources", tabId: tabId },
-      function (resp) {
-        if (!resp || !resp.ok) {
-          empty.textContent = resp && resp.error || "扫描失败：无法读取页面资源（该页面可能不允许扩展访问）。";
-          return;
-        }
-        allItems = resp.merged || [];
-        if (browserOnly) {
-          allItems = allItems.filter(function (it) { return it.category !== "stream" && S.classify(it.url) !== "stream"; });
-          for (var item of allItems) item._checked = false;
-        }
-        pageUrl = resp.pageUrl || "";
-        $("page-title").textContent = resp.title
-          ? resp.title + " — " + pageUrl
-          : pageUrl;
-        $("blob-hint").hidden = !resp.blobHint;
-        render();
+    $("list").textContent = "";
+    updateSendBtn();
+    chrome.runtime.sendMessage({ type: "getResources", tabId: tabId }, function (resp) {
+      loading = false;
+      if (!resp?.ok) {
+        allItems = [];
+        filtered = [];
+        empty.textContent = resp?.error ||
+          "扫描失败：请刷新原网页，确认扩展可以访问该网站，再重新扫描。";
+        $("scan-hint").textContent = "";
+        $("blob-hint").hidden = true;
+        updateSendBtn();
+        if (refreshPending) load();
+        return;
+      }
+      var old = new Map(allItems.map(function (item) { return [item.url, item]; }));
+      if (pageUrl && resp.pageUrl && pageUrl !== resp.pageUrl) {
+        old.clear();
+      }
+      allItems = (resp.merged || []).filter(function (item) {
+        return !browserOnly || (item.category !== "stream" && S.classify(item.url) !== "stream");
       });
+      for (var item of allItems) {
+        var previous = old.get(item.url);
+        item._checked = !!previous?._checked;
+        item._uncertain = !!previous?._uncertain;
+      }
+      pageUrl = resp.pageUrl || pageUrl;
+      $("page-title").textContent = resp.title || pageUrl;
+      $("page-title").title = pageUrl;
+      $("blob-hint").hidden = !resp.blobHint;
+      scanNotice = [resp.error, resp.limited ? "部分资源达到扫描上限，仅显示已收集的结果。" : ""]
+        .filter(Boolean).join(" ");
+      render();
+      if (refreshPending) load();
+    });
   }
 
   function render() {
-    var kw = ($("filter").value || "").trim().toLowerCase();
-    filtered = allItems.filter(function (it) {
-      if (!kw) return true;
-      return (it.name || "").toLowerCase().indexOf(kw) >= 0 ||
-        (it.url || "").toLowerCase().indexOf(kw) >= 0;
+    if (loading) return;
+    var keyword = $("filter").value.trim().toLowerCase();
+    var view = $("resource-type").value;
+    $("scan-hint").textContent = scanNotice;
+    filtered = allItems.filter(function (item) {
+      var media = ["stream", "video", "audio"].includes(item.category);
+      switch (view) {
+        case "primary": if (!(item.primary ?? (item.category !== "image"))) return false; break;
+        case "media": if (!media) return false; break;
+        case "files": if (media || item.category === "image") return false; break;
+        case "image": if (item.category !== "image") return false; break;
+      }
+      return !keyword || (item.name || "").toLowerCase().includes(keyword) ||
+        item.url.toLowerCase().includes(keyword);
     });
 
     var list = $("list");
-    list.innerHTML = "";
+    list.textContent = "";
     var empty = $("empty");
-
+    empty.hidden = filtered.length > 0;
     if (!filtered.length) {
-      empty.hidden = false;
-      empty.textContent = allItems.length
-        ? "没有符合筛选条件的资源。"
-        : browserOnly ? "这一页暂未发现可直接下载的文件。"
-          : "这一页暂未发现可下载资源。\n（流媒体视频请先点播放几秒，再点「重新扫描」）";
-      empty.style.whiteSpace = "pre-line";
-      $("count-hint").textContent = "";
-      updateSendBtn();
-      return;
+      empty.textContent = keyword ? "没有符合筛选条件的资源。" :
+        allItems.length ? "当前分类没有资源，可以切换到「全部资源」。" :
+        "暂未发现可下载资源。若网页需要点击下载或播放，请操作后再返回此页。";
     }
-    empty.hidden = true;
-
-    var groups = {};
-    for (var i = 0; i < filtered.length; i++) {
-      var it = filtered[i];
-      var g = it.category || "file";
-      if (!groups[g]) groups[g] = [];
-      groups[g].push(it);
+    for (var category of GROUP_ORDER) {
+      var items = filtered.filter(function (item) { return (item.category || "file") === category; });
+      if (items.length) list.appendChild(buildGroup(category, items));
     }
-
-    var shown = 0;
-    for (var gi = 0; gi < GROUP_ORDER.length; gi++) {
-      var cat = GROUP_ORDER[gi];
-      var arr = groups[cat];
-      if (!arr || !arr.length) continue;
-      shown += arr.length;
-      list.appendChild(buildGroup(cat, arr));
-    }
-
-    var domCount = 0, sniffCount = 0;
-    for (var k = 0; k < filtered.length; k++) {
-      if (filtered[k].from === "sniff") sniffCount++; else domCount++;
-    }
-    $("count-hint").textContent =
-      "共 " + filtered.length + " 项（页面元素 " + domCount +
-      " / 网络嗅探 " + sniffCount + "）";
     updateSendBtn();
   }
 
@@ -285,16 +293,8 @@
     var cnt = document.createElement("span");
     cnt.className = "count";
     cnt.textContent = arr.length + " 项";
-    var mini = document.createElement("button");
-    mini.className = "btn-mini";
-    mini.textContent = "本组全选";
-    mini.addEventListener("click", function () {
-      for (var i = 0; i < arr.length; i++) arr[i]._checked = true;
-      render();
-    });
     head.appendChild(h2);
     head.appendChild(cnt);
-    head.appendChild(mini);
     sec.appendChild(head);
 
     for (var j = 0; j < arr.length; j++) {
@@ -309,7 +309,8 @@
 
     var cb = document.createElement("input");
     cb.type = "checkbox";
-    cb.checked = it._checked !== false;
+    cb.checked = !!it._checked;
+    cb.disabled = !!it._uncertain;
     cb.addEventListener("change", function () {
       it._checked = cb.checked;
       updateSendBtn();
@@ -322,7 +323,7 @@
     name.textContent = it.name || S.filenameFromUrl(it.url);
     var url = document.createElement("div");
     url.className = "url";
-    url.textContent = it.url;
+    url.textContent = new URL(it.url).hostname;
     info.appendChild(name);
     info.appendChild(url);
 
@@ -336,13 +337,15 @@
     }
     var from = document.createElement("span");
     from.className = "badge " + (it.from === "sniff" ? "sniff" : "dom");
-    from.textContent = it.from === "sniff" ? "嗅探" : "页面";
+    from.textContent = it._uncertain ? "提交待确认" :
+      it.from === "both" ? "页面与嗅探" : it.from === "sniff" ? "网络嗅探" : "页面";
     meta.appendChild(from);
-    if (it.category === "stream") {
-      var hot = document.createElement("span");
-      hot.className = "badge hot";
-      hot.textContent = "流媒体";
-      meta.appendChild(hot);
+    var extension = S.getExt(it.name || "") || S.getExt(it.url);
+    if (extension) {
+      var format = document.createElement("span");
+      format.className = "badge";
+      format.textContent = extension.toUpperCase();
+      meta.appendChild(format);
     }
 
     row.appendChild(cb);
@@ -352,24 +355,27 @@
   }
 
   function setCheckedAll(v) {
-    for (var i = 0; i < filtered.length; i++) {
-      filtered[i]._checked = v;
+    for (var item of v ? filtered : allItems) {
+      if (!item._uncertain) item._checked = v;
     }
     render();
   }
 
   function checkedItems() {
-    var out = [];
-    for (var i = 0; i < allItems.length; i++) {
-      if (allItems[i]._checked !== false) out.push(allItems[i]);
-    }
-    return out;
+    return allItems.filter(function (item) { return item._checked && !item._uncertain; });
   }
 
   function updateSendBtn() {
     var n = checkedItems().length;
-    var label = browserOnly ? "下载选中资源" : "发送到下载器";
+    var hidden = n - filtered.filter(function (item) { return item._checked; }).length;
+    var label = browserOnly ? "下载选中资源" : "发送到 FetchDock";
     $("send").textContent = n ? label + "（" + n + "）" : label;
+    $("count-hint").textContent = loading ? "" : "显示 " + filtered.length + " / " + allItems.length +
+      " 项 · 已选 " + n + " 项" + (hidden > 0 ? "（" + hidden + " 项不在当前列表）" : "");
+    $("send").disabled = loading || sending || !n;
+    $("reload").disabled = loading || sending;
+    $("sel-all").disabled = loading || sending || !filtered.length;
+    $("sel-none").disabled = loading || sending || !n;
   }
 
   function send() {
@@ -378,12 +384,9 @@
       setFooter("没有勾选任何资源。", "err");
       return;
     }
-    if (hasSent) {
-      setFooter("本次已发送过，如需再发请重新勾选或点「重新扫描」。", "err");
-      return;
-    }
-    $("send").disabled = true;
-    if (browserOnly) $("reload").disabled = true;
+    if (loading || sending) return;
+    sending = true;
+    updateSendBtn();
     setFooter(browserOnly ? "正在添加 " + items.length + " 项到浏览器下载…" :
       "正在发送 " + items.length + " 个任务到下载器…", "");
     chrome.runtime.sendMessage({
@@ -394,9 +397,10 @@
         return { url: it.url, filename: it.name || "" };
       }),
     }, function (resp) {
-      $("send").disabled = false;
+      sending = false;
+      if (refreshPending) setTimeout(load, 0);
+      updateSendBtn();
       if (browserOnly) {
-        $("reload").disabled = false;
         var browserResults = resp?.results || [];
         var started = 0;
         for (var i = 0; i < browserResults.length; i++) {
@@ -425,7 +429,11 @@
       var results = resp.results || [];
       var okN = results.filter(function (r) { return r.ok; }).length;
       var badN = results.length - okN;
-      hasSent = okN > 0 || !!resp.uncertain;
+      for (var i = 0; i < items.length; i++) {
+        if (results[i]?.ok || results[i]?.uncertain) items[i]._checked = false;
+        if (results[i]?.uncertain) items[i]._uncertain = true;
+      }
+      render();
       if (resp.uncertain) {
         setFooter("已确认提交 " + okN + " 项，其余提交结果未确认；请先查看下载器，避免重复添加。", "err");
       } else if (resp.ok && badN === 0 && okN > 0) {

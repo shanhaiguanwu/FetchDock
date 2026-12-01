@@ -18,17 +18,28 @@
     <button id="theme-toggle" type="button" disabled>切换到象牙白</button>
   </div>
   <div class="toolbar">
-    <input id="filter" type="search" aria-label="搜索文件名或地址" placeholder="搜索文件名 / 地址…" autocomplete="off">
-    <button id="sel-all" class="btn">全选</button>
-    <button id="sel-none" class="btn">全不选</button>
+    <select id="resource-type" aria-label="资源类型">
+      <option value="primary">推荐下载</option>
+      <option value="media">视频与音频</option>
+      <option value="files">文件</option>
+      <option value="image">图片</option>
+      <option value="all">全部资源</option>
+    </select>
+    <input id="filter" type="search" aria-label="搜索文件名或地址" placeholder="搜索文件名或网址" autocomplete="off">
     <button id="reload" class="btn">重新扫描</button>
-    <button id="send" class="btn primary">发送到下载器</button>
+  </div>
+  <div class="selection-bar">
+    <span id="count-hint" aria-live="polite"></span>
+    <div class="selection-actions">
+      <button id="sel-all" class="btn">全选当前列表</button>
+      <button id="sel-none" class="btn">清空选择</button>
+      <button id="send" class="btn primary" disabled>发送到 FetchDock</button>
+    </div>
   </div>
   <div class="hint" id="blob-hint" hidden>
-    检测到流式播放（MSE）的视频：真实地址不在页面里。请先点播放、稍等几秒，再点「重新扫描」，
-    即可从网络嗅探结果里找到 m3u8 / mpd 地址。
+    要查找流媒体清单，请先在原网页播放片刻，再点「重新扫描」。
   </div>
-  <div class="hint gray" id="count-hint"></div>
+  <div class="hint gray" id="scan-hint" role="status"></div>
 </header>
 
 <section class="tasks-panel" id="tasks-panel" hidden aria-live="polite">
@@ -36,10 +47,10 @@
     <h2>下载器中的任务 <span class="count" id="tasks-count"></span></h2>
     <div class="tasks-actions">
       <button id="tasks-refresh" class="btn-mini" type="button">刷新</button>
-      <button id="tasks-toggle" class="btn-mini" type="button" aria-expanded="true">收起</button>
+      <button id="tasks-toggle" class="btn-mini" type="button" aria-expanded="false">展开</button>
     </div>
   </div>
-  <div class="tasks-body" id="tasks-body"></div>
+  <div class="tasks-body" id="tasks-body" hidden></div>
   <div class="hint gray" id="tasks-hint"></div>
 </section>
 

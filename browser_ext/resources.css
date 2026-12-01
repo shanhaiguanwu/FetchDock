@@ -32,7 +32,21 @@ h1 { font-size: clamp(21px, 3vw, 26px); line-height: 1.25; margin: 0; }
 }
 .bridge-pill.off { border-style: dashed; }
 .toolbar { margin-top: 15px; }
-.toolbar input { flex: 1 1 260px; min-width: 0; }
+.toolbar input { flex: 1 1 210px; min-width: 0; }
+.toolbar select {
+  color: var(--foreground);
+  background: var(--background);
+  font: inherit;
+  border: 1px solid var(--foreground);
+  border-radius: var(--control-radius);
+  padding: 8px 10px;
+}
+.toolbar select:focus-visible { outline: 2px solid var(--foreground); outline-offset: 2px; }
+.selection-bar, .selection-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.selection-bar { margin-top: 10px; justify-content: space-between; font-size: 13px; }
+.selection-actions { margin-inline-start: auto; }
+.selection-actions button { min-height: 36px; }
+.selection-actions button:disabled { opacity: .65; }
 .hint { margin-top: 10px; font-size: 13px; }
 .hint:not(.gray) {
   padding: 8px 12px;
@@ -63,9 +77,8 @@ main {
 .item:has(:checked) { outline: 1px solid var(--foreground); outline-offset: -2px; }
 .info { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .name { font-weight: 600; }
-.url { font-size: 12px; margin-top: 2px; }
+.url { font-size: 12px; margin-top: 2px; opacity: .8; }
 .meta { gap: 6px; flex-wrap: wrap; }
-.badge.hot { color: var(--background); background: var(--foreground); }
 
 footer {
   background: var(--foreground);
@@ -78,6 +91,8 @@ footer:empty { display: none; }
 footer.err { font-weight: 700; }
 
 @media (max-width: 600px) {
+  .toolbar input { flex: 1 1 150px; }
+  .selection-actions { margin-inline-start: 0; }
   .item { flex-wrap: wrap; }
   .item .info { flex-basis: calc(100% - 31px); }
   .meta { margin-left: 27px; }
@@ -94,6 +109,7 @@ footer.err { font-weight: 700; }
 .tasks-actions { display: flex; gap: 8px; }
 .tasks-actions .btn-mini { margin-left: 0; }
 .tasks-body { margin-top: 10px; display: grid; gap: 6px; }
+.tasks-body[hidden] { display: none; }
 .tasks-empty { font-size: 13px; opacity: .7; padding: 4px 0; }
 .task-row {
   display: grid;

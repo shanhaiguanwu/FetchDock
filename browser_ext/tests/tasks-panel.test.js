@@ -232,7 +232,6 @@ test("task panel can be collapsed and renders an empty state", t => {
   assert.match(doc.getElementById("tasks-body").textContent, /当前没有任务/);
   assert.equal(doc.getElementById("tasks-count").textContent, "");
   const toggle = doc.getElementById("tasks-toggle");
-  toggle.click();
   assert.equal(doc.getElementById("tasks-body").hidden, true);
   assert.equal(toggle.textContent, "展开");
   assert.equal(toggle.getAttribute("aria-expanded"), "false");

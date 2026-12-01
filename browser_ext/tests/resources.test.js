@@ -16,12 +16,17 @@ function openPage(t, browserOnly = false) {
   });
   t.after(() => dom.window.close());
   const w = dom.window;
-  w.chrome = { runtime: { sendMessage(message, callback) { pending.push({ message, callback }); } } };
+  let storageChanged;
+  w.chrome = {
+    runtime: { sendMessage(message, callback) { pending.push({ message, callback }); } },
+    storage: { onChanged: { addListener(callback) { storageChanged = callback; } } }
+  };
   if (browserOnly) w.chrome.runtime.getManifest = () => ({ permissions: ["downloads"] });
   w.eval(read("shared.js"));
   w.eval(read("resources.js"));
   return {
     w, errors, pending,
+    storageChanged(changes, area) { storageChanged(changes, area); },
     reply(type, response) {
       const index = pending.findIndex(entry => entry.message.type === type);
       assert.notEqual(index, -1, "missing request: " + type);
@@ -66,6 +71,8 @@ test("resource page renders, filters and submits scanned files without removing 
   assert.equal(doc.querySelectorAll("#list .item").length, 1);
   assert.equal(doc.getElementById("empty").hidden, true);
   assert.equal(doc.getElementById("blob-hint").hidden, false);
+  assert.equal(doc.getElementById("send").disabled, true);
+  assert.equal(doc.querySelectorAll("#list input:checked").length, 0);
   const filter = doc.getElementById("filter");
   filter.value = "missing";
   filter.dispatchEvent(new w.Event("input"));
@@ -73,12 +80,45 @@ test("resource page renders, filters and submits scanned files without removing 
   assert.match(doc.getElementById("empty").textContent, /没有符合筛选条件/);
   filter.value = "";
   filter.dispatchEvent(new w.Event("input"));
+  doc.querySelector("#list input").click();
   doc.getElementById("send").click();
   const request = page.reply("sendToDownloader", { ok: true, results: [{ ok: true }] });
   assert.equal(request.items[0].url, "https://example.test/file.zip");
   assert.equal(request.referer, "https://example.test/downloads");
   assert.match(doc.querySelector("footer").textContent, /已发送 1 个任务/);
   assert.deepEqual(page.errors, []);
+});
+
+test("recommended resources hide decoration and the open list discovers click-triggered files", t => {
+  const page = openPage(t), w = page.w, doc = w.document;
+  const file = { url: "https://example.test/one.zip", category: "archive", primary: true };
+  const image = { url: "https://example.test/decorative.png", category: "image", primary: false };
+  page.reply("getResources", { ok: true, merged: [file, image], pageUrl: "https://example.test/" });
+  assert.equal(doc.querySelectorAll("#list input").length, 1);
+  doc.querySelector("#list input").click();
+  Object.defineProperty(doc, "hidden", { value: false });
+  page.storageChanged({ "sniff:456": {} }, "session");
+  assert.equal(page.pending.filter(entry => entry.message.type === "getResources").length, 0);
+  page.storageChanged({ "sniff:123": {} }, "session");
+  const buttonFile = { url: "https://example.test/export", name: "报表.zip", category: "archive", primary: true };
+  page.reply("getResources", { ok: true, merged: [file, image, buttonFile], pageUrl: "https://example.test/" });
+  assert.equal(doc.querySelectorAll("#list input").length, 2);
+  assert.equal(doc.querySelectorAll("#list input:checked").length, 1);
+  doc.getElementById("resource-type").value = "image";
+  doc.getElementById("resource-type").dispatchEvent(new w.Event("change"));
+  assert.equal(doc.querySelectorAll("#list input").length, 1);
+  assert.match(doc.getElementById("count-hint").textContent, /1 项不在当前列表/);
+  doc.getElementById("sel-none").click();
+  assert.equal(doc.getElementById("send").disabled, true);
+});
+
+test("partial scans retain usable attachments and explain the unavailable page scan", t => {
+  const page = openPage(t), doc = page.w.document;
+  page.reply("getResources", {ok: true, error: "无法读取页面，请检查站点访问权限。",
+    limited: true, merged: [{url: "https://example.test/export", name: "report.zip", category: "archive", primary: true}]});
+  assert.equal(doc.querySelectorAll("#list .item").length, 1);
+  assert.match(doc.getElementById("scan-hint").textContent, /站点访问权限/);
+  assert.match(doc.getElementById("scan-hint").textContent, /扫描上限/);
 });
 
 test("resource page keeps scan status visible across empty results, failures and rescans", t => {
