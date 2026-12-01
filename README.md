@@ -6,7 +6,7 @@
 
 本机多线程下载器与网盘浏览器助手。扩展已整合 LinkSwift 的网盘适配：在网页勾选文件后点击推送，即可启动桌面下载器、获取直链并添加任务，**无需篡改猴或脚本猫**。
 
-当前版本为 **2.0.5**。桌面版可搭配 Edge / Chrome 扩展使用，本地桥接仅监听 `127.0.0.1`。纯浏览器版使用浏览器的下载功能管理文件。
+当前桌面版为 **2.0.6**。桌面版可搭配 Edge / Chrome 扩展使用，本地桥接仅监听 `127.0.0.1`。纯浏览器版使用浏览器的下载功能管理文件。
 
 ## 功能
 
@@ -29,9 +29,9 @@
 
 在项目目录运行 `powershell -File release/build-browser-only.ps1`，可单独生成纯浏览器版 ZIP 到 `.publish/artifacts`。
 
-[Windows x64 2.0.5 下载与校验](https://github.com/shanhaiguanwu/Codex_workspace/releases/tag/FetchDock-v2.0.5) · [纯浏览器版 2.0.5 下载与校验](https://github.com/shanhaiguanwu/Codex_workspace/releases/tag/FetchDock-browser-v2.0.5) · [安装及扩展接入](release/INSTALL.md) · [Windows 打包](release/BUILD.md)
+[Windows x64 2.0.6 下载与校验](https://github.com/shanhaiguanwu/Codex_workspace/releases/tag/FetchDock-v2.0.6) · [纯浏览器版 2.0.5 下载与校验](https://github.com/shanhaiguanwu/Codex_workspace/releases/tag/FetchDock-browser-v2.0.5) · [安装及扩展接入](release/INSTALL.md) · [Windows 打包](release/BUILD.md)
 
-[2.0.5 更新记录](release/RELEASE-2.0.5.md) · [2.0.4 更新记录](release/RELEASE-2.0.4.md) · [2.0.2 更新记录](release/RELEASE-2.0.2.md) · [2.0.2 验证记录](release/VERIFICATION-2.0.2.md)
+[2.0.6 更新记录](release/RELEASE-2.0.6.md) · [2.0.5 更新记录](release/RELEASE-2.0.5.md) · [2.0.4 更新记录](release/RELEASE-2.0.4.md) · [2.0.2 更新记录](release/RELEASE-2.0.2.md) · [2.0.2 验证记录](release/VERIFICATION-2.0.2.md)
 
 ## 首次部署
 

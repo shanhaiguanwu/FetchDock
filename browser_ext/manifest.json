@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "FetchDock 下载助手",
-  "version": "2.0.5",
+  "version": "2.0.6",
   "description": "自动接管浏览器文件下载，支持网盘取链、网页资源抓取与本机下载。",
   "icons": {
     "16": "icons/icon16.png",
