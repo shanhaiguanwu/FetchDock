@@ -11,7 +11,7 @@ import urllib.request
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
-from app_version import VERSION
+from fetchdock.app_version import VERSION
 API = "https://api.github.com/repos/shanhaiguanwu/FetchDock"
 TAG = "FetchDock-v" + VERSION
 

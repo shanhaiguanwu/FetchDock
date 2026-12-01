@@ -4,7 +4,7 @@
 每个测试验证什么行为、为什么必须验证、以及失败意味着什么。
 
 - 用例总数：**244**（单元 149 + 分片 7 + 冒烟 19 + jsdom 60 + 构建检查 1 + 手工 8）
-- 自动化命令和手工步骤分节列出。当前发行版的结果见[项目验证说明](../VERIFICATION.md)。
+- 自动化命令和手工步骤分节列出。当前发行版的结果见[项目验证说明](VERIFICATION.md)。
 - 此记录使用 Windows 11 和 CPython 3.13。TLS 回退用例模拟可选后端缺失的环境。
 
 术语见 [`GLOSSARY.md`](GLOSSARY.md)，设计取舍见 [`adr/`](adr/)。
@@ -15,15 +15,15 @@
 
 ```powershell
 # 全部 Python 单元测试（149 项）
-python -m unittest test_transfer test_cloud_request test_media test_updater test_refresh `
-                   test_filenames test_bridge_control test_layout test_aria2_rpc `
-                   test_tls_backend test_proxy_bypass
+python -m unittest tests.test_transfer tests.test_cloud_request tests.test_media tests.test_updater tests.test_refresh `
+                   tests.test_filenames tests.test_bridge_control tests.test_layout tests.test_aria2_rpc `
+                   tests.test_tls_backend tests.test_proxy_bypass
 
 # 分片与写入布局专项（7 项）
-python segment_test.py
+python -m tests.segment_test
 
 # 端到端冒烟（19 项，真实 HTTP + 真实下载 + 真实 GUI 子进程）
-python smoke_test.py
+python -m tests.smoke_test
 
 # 浏览器扩展（60 项，Node + jsdom）
 npm test
@@ -37,8 +37,8 @@ python tools/build_cloud.py --check
 | 命令 | 预期 |
 | --- | --- |
 | `python -m unittest ...` | `Ran 149 tests` / `OK (skipped=1)` |
-| `python segment_test.py` | `Ran 7 tests` / `OK` |
-| `python smoke_test.py` | `合计 19 项：PASS 19 / FAIL 0` |
+| `python -m tests.segment_test` | `Ran 7 tests` / `OK` |
+| `python -m tests.smoke_test` | `合计 19 项：PASS 19 / FAIL 0` |
 | `npm test` | `pass 60` / `fail 0` |
 | `python tools/build_cloud.py --check` | `Bundled cloud adapter matches source and fixed local dependencies.` |
 
@@ -339,7 +339,7 @@ python tools/build_cloud.py --check
 **环境级验证**（冒烟测试 17）：
 
 ```
-HTTP_PROXY=http://127.0.0.1:9 python smoke_test.py
+HTTP_PROXY=http://127.0.0.1:9 python -m tests.smoke_test
 # 修复前：合计 19 项：PASS 7 / FAIL 12
 # 修复后：合计 19 项：PASS 19 / FAIL 0
 ```
@@ -436,4 +436,4 @@ HTTP_PROXY=http://127.0.0.1:9 python smoke_test.py
 - [`GLOSSARY.md`](GLOSSARY.md) — 术语表
 - [`adr/`](adr/) — 架构决策记录
 - [`../README.md`](../README.md) — 用户文档（含可选依赖说明）
-- [`../实现与验证结果.md`](../实现与验证结果.md) — 本次改造的实现与验证记录
+- [`实现与验证结果.md`](实现与验证结果.md) — 本次改造的实现与验证记录

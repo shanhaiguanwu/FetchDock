@@ -2,7 +2,7 @@
 
 记录 2026-11-30 六项改造的实现内容、发现并修复的缺陷、以及验证数据。
 测试案例的完整说明见 [`TEST_CASES.md`](TEST_CASES.md)，术语见
-[`GLOSSARY.md`](GLOSSARY.md)，设计取舍见 [`adr/`](adr/)。后续发行的验证范围见[项目验证说明](../VERIFICATION.md)。
+[`GLOSSARY.md`](GLOSSARY.md)，设计取舍见 [`adr/`](adr/)。后续发行的验证范围见[项目验证说明](VERIFICATION.md)。
 
 **基线版本**：2.0.4 → **改造后**：2.0.5
 
@@ -24,17 +24,17 @@
 **最终回归**：
 
 ```
-python -m unittest test_transfer test_cloud_request test_media test_updater test_refresh \
-                   test_filenames test_bridge_control test_layout test_aria2_rpc \
-                   test_tls_backend test_proxy_bypass
+python -m unittest tests.test_transfer tests.test_cloud_request tests.test_media tests.test_updater tests.test_refresh \
+                   tests.test_filenames tests.test_bridge_control tests.test_layout tests.test_aria2_rpc \
+                   tests.test_tls_backend tests.test_proxy_bypass
 Ran 149 tests in 16.7s
 OK (skipped=1)
 
-python segment_test.py
+python -m tests.segment_test
 Ran 7 tests in 0.06s
 OK
 
-python smoke_test.py
+python -m tests.smoke_test
 合计 19 项：PASS 19 / FAIL 0
 
 npm test
@@ -111,7 +111,7 @@ Bundled cloud adapter matches source and fixed local dependencies.
 
 ### 约束
 
-`tdm-client.js` 的内容被**逐字嵌入** `LinkSwift/LinkSwift.user.js`，并由
+`tdm-client.js` 的内容被**逐字嵌入** `upstream/LinkSwift-adapter/LinkSwift.user.js`，并由
 `tools/build_cloud.py --check` 与测试断言校验。因此桥接新功能一律写在
 `background.js`，**不改 `tdm-client.js`**。
 
@@ -514,4 +514,4 @@ CDN 常设成回源时间）与完整哈希（只能事后校验）。关键论�
 - [术语表](GLOSSARY.md)
 - [架构决策记录](adr/)
 - [用户文档](../README.md)
-- [项目验证说明](../VERIFICATION.md)
+- [项目验证说明](VERIFICATION.md)

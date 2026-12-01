@@ -12,7 +12,7 @@ FetchDock 是 Windows 多线程下载器，支持下载队列、断点续传和�
 - Edge / Chrome 扩展可在授权后接管常见的 HTTP(S) 文件下载，桌面端确认接收后才取消浏览器任务。
 - 下载请求头传递、每批最多 50 项拆包、逐项结果检查和日志脱敏。
 
-网盘测试覆盖九个平台的模拟页面选中文件读取，以及百度模拟 API 的取链和推送流程。真实网盘下载取决于当前页面、账号权限和有效会话。[验证范围](VERIFICATION.md)
+网盘测试覆盖九个平台的模拟页面选中文件读取，以及百度模拟 API 的取链和推送流程。真实网盘下载取决于当前页面、账号权限和有效会话。[验证范围](docs/VERIFICATION.md)
 
 ## 下载安装
 
@@ -69,18 +69,18 @@ FetchDock 2.0.7 起从独立仓库检查更新。2.0.6 及更早的桌面版仍�
 npm ci                     # 仅开发测试需要，固定 jsdom 开发依赖
 npm test                   # 浏览器逻辑、集成 DOM 与选择项固件
 python -m unittest discover -v
-python smoke_test.py       # 完整本地下载/队列/续链/代理冒烟
-python segment_test.py
+python -m tests.smoke_test # 完整本地下载/队列/续链/代理冒烟
+python -m tests.segment_test
 python tools/build_cloud.py --check
 ```
 
-全格式识别、批量推送和实际下载验证见 [FORMAT_VERIFICATION.md](FORMAT_VERIFICATION.md)。安装 ffmpeg、ffprobe、yt-dlp 与测试依赖后运行 `node format_test.cjs`；如 `python` 不在 PATH，可通过 `FETCHDOCK_TEST_PYTHON` 指定解释器路径。测试使用隔离设置与本机服务，结果保存在 `.hallmark/formats-*/results.json`。
+全格式识别、批量推送和实际下载验证见[格式验证记录](docs/FORMAT_VERIFICATION.md)。安装 ffmpeg、ffprobe、yt-dlp 与测试依赖后运行 `node tests/format_test.cjs`。使用 `FETCHDOCK_TEST_PYTHON` 可指定解释器路径。测试使用隔离设置和本机服务，结果保存在 `.hallmark/formats-*/results.json`。
 
 如需真实 GUI 启动联调：
 
 ```powershell
 $env:TDM_TEST_NATIVE_LAUNCH = '1'
-python -m unittest -v test_transfer
+python -m unittest -v tests.test_transfer
 Remove-Item Env:TDM_TEST_NATIVE_LAUNCH
 ```
 
@@ -92,25 +92,23 @@ Remove-Item Env:TDM_TEST_NATIVE_LAUNCH
 python tools/build_cloud.py
 ```
 
-原始适配源保存在 LinkSwift/LinkSwift.user.js；生成文件为 browser_ext/cloud/linkswift.js。主流程保留 TDM 下载入口，原脚本的其他下载器入口和脚本管理器菜单不作为 FetchDock 的使用流程。
+取链适配源位于 `upstream/LinkSwift-adapter/LinkSwift.user.js`，生成文件位于 `browser_ext/cloud/linkswift.js`。扩展菜单使用 FetchDock 的任务提交入口。
 
 ## 目录
 
 ```text
 FetchDock/
-├── gui.py / tdm_downloader.py / downloader.py
-├── hls_downloader.py / dash_downloader.py / video_downloader.py
-├── browser_bridge.py / native_host.py
-├── cloud_request.py / cloud_policy.json
-├── browser_ext/             # 可直接加载的完整扩展、依赖、测试和许可
-├── LinkSwift/               # 取链适配源与来源说明，日常无需导入用户脚本
-├── tools/build_cloud.py     # 可重现的扩展网盘代码生成
-├── test_*.py                # 本地联调与协议测试
-├── assets/ / run.bat / requirements.txt
-└── LICENSE / ATTRIBUTION.md / VERIFICATION.md
+├── fetchdock/               # 桌面源码、图标与网盘请求策略
+├── browser_ext/             # 可直接加载的扩展和扩展测试
+├── tests/                   # 桌面回归、冒烟和格式联调
+├── docs/                    # 验证、架构和来源说明
+├── release/                 # Windows 打包与发布
+├── tools/                   # 网盘适配构建和开发工具
+├── upstream/                # LinkSwift 适配源与上游快照
+└── run.bat、gui.py、tdm_downloader.py、native_host.py  # 启动入口
 ```
 
-远端 upstream/LinkSwift/ 保留此次迁移前的完整上游导入快照，以便追溯。该快照不参与 FetchDock 运行。
+`upstream/LinkSwift/` 保留原始导入快照，扩展构建使用 `upstream/LinkSwift-adapter/`。
 
 ## 连接 aria2 网页客户端
 
@@ -147,6 +145,6 @@ FetchDock/
 
 ## 来源与许可
 
-FetchDock 的网盘功能基于 [LinkSwift](https://github.com/hmjz100/LinkSwift)，作者 **hmjz100、油小猴**及贡献者。原始导入与历史保留在仓库中。依赖版本、作者和完整来源见 [ATTRIBUTION.md](ATTRIBUTION.md) 与 [browser_ext/THIRD_PARTY.md](browser_ext/THIRD_PARTY.md)。
+FetchDock 的网盘功能基于 [LinkSwift](https://github.com/hmjz100/LinkSwift)，作者 **hmjz100、油小猴**及贡献者。原始导入与历史保留在仓库中。依赖版本、作者和完整来源见[来源说明](docs/ATTRIBUTION.md)与[扩展第三方许可](browser_ext/THIRD_PARTY.md)。
 
-包含 LinkSwift 衍生代码的组合项目按 **AGPL-3.0-or-later** 分发；许可证见 [LICENSE](LICENSE)。第三方 MIT 依赖保留各自版权与许可证。测试范围和已知限制见 [VERIFICATION.md](VERIFICATION.md)。
+包含 LinkSwift 衍生代码的组合项目按 **AGPL-3.0-or-later** 分发，许可证见 [LICENSE](LICENSE)。第三方 MIT 依赖保留各自版权与许可证。测试范围见[验证说明](docs/VERIFICATION.md)。

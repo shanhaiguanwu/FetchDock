@@ -5,7 +5,7 @@ from pathlib import Path
 from PIL import Image, ImageDraw
 
 
-OUT = Path(__file__).resolve().parents[1] / "assets"
+OUT = Path(__file__).resolve().parents[1] / "fetchdock" / "assets"
 
 
 def make_icon(size):

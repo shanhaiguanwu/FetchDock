@@ -14,7 +14,7 @@ import time
 import urllib.request
 import winreg
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from app_version import VERSION
+from fetchdock.app_version import VERSION
 
 app_dir, media_dir = map(lambda value: Path(value).resolve(), sys.argv[1:3])
 work = Path(tempfile.mkdtemp(prefix="package-test-", dir=app_dir.parent))
