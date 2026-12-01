@@ -1,12 +1,11 @@
-# 测试案例总表
+# FetchDock 2.0.5 历史测试案例
 
 本文档是 FetchDock 2.0.5 六项改进的**完整测试案例说明**：每项改进对应哪些测试、
 每个测试验证什么行为、为什么必须验证、以及失败意味着什么。
 
 - 用例总数：**244**（单元 149 + 分片 7 + 冒烟 19 + jsdom 60 + 构建检查 1 + 手工 8）
-- 全部自动化，`python -m unittest` / `python segment_test.py` / `python smoke_test.py` /
-  `npm test` 四条命令即可复现
-- 运行环境：Windows 11 + CPython 3.13，**未安装任何第三方 Python 包**（验证零依赖前提）
+- 自动化命令和手工步骤分节列出。当前发行版的结果见[项目验证说明](../VERIFICATION.md)。
+- 此记录使用 Windows 11 和 CPython 3.13。TLS 回退用例模拟可选后端缺失的环境。
 
 术语见 [`GLOSSARY.md`](GLOSSARY.md)，设计取舍见 [`adr/`](adr/)。
 
@@ -235,7 +234,7 @@ python tools/build_cloud.py --check
 
 | 文件 | 内容 |
 | --- | --- |
-| `docs/adr/0001-zero-dependency.md` | 为什么默认零依赖、可选依赖的判定标准 |
+| `docs/adr/0001-zero-dependency.md` | 标准库核心、Windows 发行组件和可选 TLS 后端 |
 | `docs/adr/0002-resume-identity.md` | 为什么用 ETag + 长度、为什么不用 Last-Modified 或完整哈希、进度表设计 |
 | `docs/adr/0003-loopback-bridge.md` | 六层防护、明确不做的事、与 aria2 入口的关系 |
 | `docs/adr/README.md` | ADR 索引、什么该/不该写成 ADR、编号规则 |
@@ -243,8 +242,7 @@ python tools/build_cloud.py --check
 
 **验证方式**：文档类交付物无自动化测试，采用**一致性核对**（见第 7 节手工案例）：
 
-- ADR-0001 的"零依赖"约束 ↔ `test_tls_backend.py::test_available_reports_false_without_the_package`
-  （未安装第三方包时测试仍全过，即约束成立）
+- 可选 TLS 后端缺失的判断 ↔ `test_tls_backend.py::test_available_reports_false_without_the_package`
 - ADR-0002 的 ETag 判定 ↔ `test_refresh.py::test_manual_replacement_rejects_same_size_different_etag`
 - ADR-0003 的六层防护 ↔ `test_bridge_control.py` 与 `test_aria2_rpc.py` 的
   Host/CORS/Content-Type/脱敏用例

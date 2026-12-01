@@ -1,5 +1,6 @@
 __pycache__/
 *.py[cod]
+.venv/
 node_modules/
 .native-host/
 .publish/
@@ -14,6 +15,13 @@ REA/
 tasks.json
 settings.json
 .env
+.env.*
 *.pem
 *.key
+*.dpapi
 *.log
+FetchDock-*.exe
+FetchDock-*.zip
+SHA256SUMS.txt
+Thumbs.db
+Desktop.ini

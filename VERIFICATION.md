@@ -1,31 +1,35 @@
-# FetchDock 2.0.0 验证记录
+# FetchDock 验证说明
 
-日期：2026-10-30。环境：Windows、Python 3.13、Node.js；所有网络下载验证使用本机测试服务和虚构凭据。
+## 已发布版本
 
-## 结果
-
-| 检查 | 结果 | 覆盖范围 |
+| 发行版 | 验证结果 | 覆盖范围 |
 | --- | --- | --- |
-| npm test | 34/34，无跳过 | 请求头与空 Referer、HTTP 文件类型、50 项/字节拆包、部分失败、超时不重发、启动/页面授权、脱敏、内置扩展 DOM 集成、夸克 HttpOnly API 会话 |
-| python -m unittest -v test_transfer test_cloud_request（TDM_TEST_NATIVE_LAUNCH=1） | 11/11，无跳过 | 桥接限制、真实 GUI 冷启动与进程复用、带 Cookie 下载、原生消息、网盘请求策略、会话、HTTP 错误体、二进制分帧和敏感响应头隐藏 |
-| python smoke_test.py | 17/17 | HTTP 多线程、断点续传、队列、代理正反向与直连、临时链接续链、Range 降级、HLS/DASH、GUI 和桥接 |
-| python segment_test.py | 4/4 | 实际下载分片计数与恢复逻辑 |
-| python tools/build_cloud.py --check | 通过 | 内置产物与适配源及固定版本本地依赖一致 |
+| [Windows x64 2.0.7](https://github.com/shanhaiguanwu/FetchDock/releases/tag/FetchDock-v2.0.7) | 159 项 Python 回归通过，默认跳过 1 项需手动启用的源码 GUI 启动测试。72 项扩展测试通过。 | 分片、恢复、桥接、请求校验与扩展逻辑。 |
+| Windows x64 2.0.7 安装包 | 隔离安装后运行桌面程序，验证原生消息、HTTP 文件字节、普通 HLS、AES-128 HLS、DASH 及附带媒体工具。 | 本机服务提供的测试文件与有效媒体。 |
+| Windows x64 2.0.7 自动更新 | 完整匿名下载 110,030,728 字节的安装包，SHA-256 与发布清单一致。在没有 GitHub 凭据的隔离桌面环境点击「检查更新」，显示「2.0.7 · 已是最新版本」。 | 独立仓库的公开下载地址和实际桌面检查更新。 |
+| [纯浏览器版 2.0.5](https://github.com/shanhaiguanwu/FetchDock/releases/tag/FetchDock-browser-v2.0.5) | 在隔离的 Edge 158 配置中，通过原生右键菜单下载 1 个文件，再批量下载 2 个勾选的网页资源。三个文件的内容与样本一致。 | Edge 中的普通 HTTP 文件下载与批量选择。 |
 
-## 网盘集成如何验证
+## 网盘与媒体测试的边界
 
-DOM 测试加载实际 cloud-runtime.js、cloud-content.js 与打包后的 LinkSwift 代码，页面没有脚本管理器或全局 GM API。通过 Vue 文件选中状态触发实际菜单、百度取链逻辑和一次 TDM 推送，校验文件名、专用 UA、文件类型与任务 URL。仅以替身提供浏览器 API 和网盘响应；jsdom 不能生成真实用户点击，因此用例明确替代真实点击边界。
+- 网盘适配测试加载正式扩展代码，通过模拟页面验证九个平台的选中文件读取，并通过模拟百度 API 验证取链和推送。真实网盘下载要求当前页面结构和账号权限受对应适配支持，取链时必须有有效会话。
+- 普通 HTTP 文件按字节或 SHA-256 校验。格式测试使用指定扩展名的样本，验证网络下载和保存。
+- HLS、DASH 和 yt-dlp 测试使用有效媒体或本机样本。结果适用于测试覆盖的清单、流和页面。
 
-另一个固件用例分别构造九个平台的 Vue/React 页面状态，实际调用九个适配器读取选中项。后台测试覆盖来源/子框架限制、非敏感设置持久化、夸克 HttpOnly 凭据只附加到夸克文件、原生请求转发与 Set-Cookie 不泄露给页面。
+## 复跑测试
 
-Python 冷启动用例在隔离设置/下载目录中，拉起真实 tkinter GUI、等待本机接口、提交携带虚构 Cookie 的任务、校验文件内容，再关闭用例自己的进程；不使用用户任务或真实网盘会话。网盘 HTTP 服务另有本地实际请求测试，验证 UA/Cookie/请求体、403 响应、超过 1 MiB 的分帧数据与错误脱敏。
+在仓库根目录运行以下命令。源码环境和可选媒体依赖见[主说明](README.md#运行环境与可选依赖)，打包回归见[构建说明](release/BUILD.md#测试打包结果)。
 
-## 尚未验证及限制
+```powershell
+python -m unittest discover -v
+npm ci
+npm test
+python tools/build_cloud.py --check
+```
 
-- 当前浏览器自动化策略禁止进入扩展管理页及网盘页面，未代用户重新加载 Edge 扩展，也未完成真实账号在线取链验收。DOM 与 HTTP 测试不能等同于真实网盘实测。
-- 九个平台保留上游适配，当前页面改版、OAuth 授权、账号权限、验证码与风控仍可能影响可用性。
-- 已有用户需要在 Edge 扩展管理页重新加载，停用旧 LinkSwift 用户脚本并刷新页面；不再需要导入新版用户脚本。
-- 任务恢复文件保留原始 URL/请求头，未加密；日志脱敏并不加密本机恢复数据。
-- 本次没有实现长期自动更新；临时链接换址也不由重复推送自动完成。
+## 历史记录
 
-部署步骤见 README.md；来源及许可证见 ATTRIBUTION.md。
+- [2.0.0 集成验证](release/VERIFICATION-2.0.0.md)
+- [2.0.1 发行验证](release/VERIFICATION-2.0.1.md)
+- [2.0.2 发行验证](release/VERIFICATION-2.0.2.md)
+- [83 种格式下载验证](FORMAT_VERIFICATION.md)
+- [2.0.5 实现与验证记录](docs/IMPLEMENTATION.md)
