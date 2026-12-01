@@ -47,7 +47,7 @@ sequenceDiagram
 
 ## LinkSwift 的具体改动位置
 
-远端主脚本：[`（改）网盘直链下载助手.user.js`](https://github.com/shanhaiguanwu/Codex_workspace/blob/main/LinkSwift/（改）网盘直链下载助手.user.js)。以下行号以本轮读取版本为准。
+以下行号对应[当时导入的主脚本](upstream/LinkSwift/（改）网盘直链下载助手.user.js)。
 
 1. **统一推送实现**：在 `download.tools.sendTo` 附近（5328 行起）增加 TDM 推送函数，沿用 IDM、Aria2、ABDM 的组织方式；单文件和批量按钮共用它。
 2. **取数**：使用 `download.state()`（4801 行）返回的 `files/get/headers`，通过 `get.link(file)`、`get.name(file)` 获取标准化结果，并用 `get.dir(file)` 跳过目录。不要解析弹窗 DOM，也不要复制各网盘的取链算法。

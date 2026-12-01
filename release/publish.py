@@ -12,7 +12,7 @@ import urllib.request
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 from app_version import VERSION
-API = "https://api.github.com/repos/shanhaiguanwu/Codex_workspace"
+API = "https://api.github.com/repos/shanhaiguanwu/FetchDock"
 TAG = "FetchDock-v" + VERSION
 
 def token():
@@ -76,7 +76,7 @@ def main():
         if asset["size"] != path.stat().st_size or asset.get("digest") != digest:
             raise RuntimeError("Uploaded asset verification failed: " + name)
         print("Verified asset:", name, asset["size"], flush=True)
-    release = request(release["url"], "PATCH", {"draft": False, "make_latest": "false"})
+    release = request(release["url"], "PATCH", {"draft": False, "make_latest": "true"})
     print("Published:", release["html_url"], flush=True)
 
 if __name__ == "__main__":

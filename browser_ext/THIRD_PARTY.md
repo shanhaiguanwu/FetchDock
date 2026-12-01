@@ -2,7 +2,7 @@
 
 The integrated cloud adapter is derived from **LinkSwift** by hmjz100 and 油小猴:
 https://github.com/hmjz100/LinkSwift and the imported development copy at
-https://github.com/shanhaiguanwu/Codex_workspace/tree/main/FetchDock/upstream/LinkSwift .
+https://github.com/shanhaiguanwu/FetchDock/tree/main/upstream/LinkSwift .
 
 LinkSwift version 1.1.4 was imported on 2026-10-29. The TDM integration adds the
 extension runtime, background/native cloud requests, and one-click task delivery.

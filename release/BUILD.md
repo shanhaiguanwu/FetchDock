@@ -15,4 +15,4 @@
 
 发布时额外提供独立扩展 ZIP、`git archive` 生成的对应应用源码 ZIP 和 SHA256SUMS.txt。只上传白名单发布文件，不打包 `.native-host`、下载文件、用户设置、Cookie、构建工具或 node_modules。
 
-`release/publish.py` 使用环境令牌或 Git 凭据助手中已有的 GitHub 凭据，在内存中完成认证；先建立草稿、上传并验证每个附件大小和 SHA-256，再发布。不会覆盖已有正式发布，也不会将 FetchDock 设置为这个多项目仓库的全局 latest。
+`release/publish.py` 使用环境令牌或 Git 凭据助手中的 GitHub 凭据，在内存中完成认证。脚本先创建草稿，上传并核对每个附件的大小和 SHA-256，再将桌面正式版本设为独立仓库的 Latest。已有正式版本受脚本保护。

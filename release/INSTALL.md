@@ -16,7 +16,9 @@
 
 桌面程序启动 15 秒后检查更新，运行中每 6 小时检查一次，也可以点击底部「检查更新」。从 2.0.6 起，更新器优先匿名访问公开 Release。此前发布的 2.0.5 安装包检查更新时仍使用 GitHub 凭据，可从发布页下载安装包覆盖升级。
 
-需要凭据时，更新器可复用本机已有的 GitHub Git 登录凭据。也可以在「更新凭据」中输入仅限 `shanhaiguanwu/Codex_workspace`、Contents 只读权限的细粒度令牌，Windows DPAPI 会在本机加密保存。
+独立仓库的构建从 `shanhaiguanwu/FetchDock` 检查更新。迁移前发布的安装包继续访问 `shanhaiguanwu/Codex_workspace`。安装独立仓库后续发布的桌面版本即可切换更新来源。
+
+需要凭据时，更新器可复用本机已有的 GitHub Git 登录凭据。也可以在「更新凭据」中输入仅限更新源仓库、Contents 只读权限的细粒度令牌，Windows DPAPI 会在本机加密保存。
 
 更新包缓存在当前安装目录的 `.updates`，通过大小与 SHA-256 校验后等待下载队列空闲，再保存任务、退出、原目录静默安装并重启。安装失败会停止该版本的自动重试，可查看 `.updates/install.log` 后点击“检查更新”重试。
 
@@ -30,6 +32,6 @@
 
 应用采用 AGPL-3.0-or-later，详见 LICENSE 和 ATTRIBUTION.md。浏览器扩展中的第三方许可见 browser_ext/THIRD_PARTY.md。视频工具许可和来源见 bin/ 与 THIRD_PARTY.md。
 
-对应源码和构建脚本位于项目的 FetchDock 目录。已发布版本见 [GitHub Releases](https://github.com/shanhaiguanwu/Codex_workspace/releases)。
+此仓库包含对应源码和构建脚本。已发布版本见 [GitHub Releases](https://github.com/shanhaiguanwu/FetchDock/releases)。
 
 此安装包没有代码签名证书；请通过发布页的 SHA-256 清单核对文件来源。

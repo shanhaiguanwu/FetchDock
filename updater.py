@@ -15,7 +15,7 @@ import urllib.request
 
 from app_version import VERSION
 
-REPOSITORY = "shanhaiguanwu/Codex_workspace"
+REPOSITORY = "shanhaiguanwu/FetchDock"
 API = "https://api.github.com/repos/" + REPOSITORY
 TOKEN_FILE = Path(os.getenv("LOCALAPPDATA", Path.home())) / "FetchDock" / "github-token.dpapi"
 

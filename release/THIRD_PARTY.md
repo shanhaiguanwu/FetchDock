@@ -1,6 +1,6 @@
 # Windows distribution components
 
-FetchDock: AGPL-3.0-or-later. Application source and build scripts are included in the source asset for the matching FetchDock release at https://github.com/shanhaiguanwu/Codex_workspace/releases.
+FetchDock: AGPL-3.0-or-later. Application source and build scripts are included in the source asset for the matching [FetchDock release](https://github.com/shanhaiguanwu/FetchDock/releases).
 
 | Component | Version | License / source |
 | --- | --- | --- |
