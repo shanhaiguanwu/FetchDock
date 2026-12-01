@@ -1,8 +1,8 @@
 # Ghost-Downloader-3 借鉴改造：实现与验证记录
 
 记录 2026-11-30 六项改造的实现内容、发现并修复的缺陷、以及验证数据。
-测试案例的完整说明见 [`docs/TEST_CASES.md`](docs/TEST_CASES.md)，术语见
-[`docs/GLOSSARY.md`](docs/GLOSSARY.md)，设计取舍见 [`docs/adr/`](docs/adr/)。
+测试案例的完整说明见 [`TEST_CASES.md`](TEST_CASES.md)，术语见
+[`GLOSSARY.md`](GLOSSARY.md)，设计取舍见 [`adr/`](adr/)。后续发行的验证范围见[项目验证说明](../VERIFICATION.md)。
 
 **基线版本**：2.0.4 → **改造后**：2.0.5
 
@@ -107,7 +107,7 @@ Bundled cloud adapter matches source and fixed local dependencies.
 ### 为什么状态字段要脱敏
 
 任务 URL 常含签名参数（`?signature=...`）与防盗链 token，泄露即等于泄露下载
-权限。快照只给展示所需的最小字段，见 [ADR-0003](docs/adr/0003-loopback-bridge.md)。
+权限。快照只给展示所需的最小字段，见 [ADR-0003](adr/0003-loopback-bridge.md)。
 
 ### 约束
 
@@ -510,8 +510,8 @@ CDN 常设成回源时间）与完整哈希（只能事后校验）。关键论�
 
 ## 相关文档
 
-- [`docs/TEST_CASES.md`](docs/TEST_CASES.md) — 完整测试案例（244 项）
-- [`docs/GLOSSARY.md`](docs/GLOSSARY.md) — 术语表
-- [`docs/adr/`](docs/adr/) — 架构决策记录
-- [`README.md`](README.md) — 用户文档
-- [`VERIFICATION.md`](VERIFICATION.md) — 项目原有的验证范围说明
+- [测试案例](TEST_CASES.md)
+- [术语表](GLOSSARY.md)
+- [架构决策记录](adr/)
+- [用户文档](../README.md)
+- [项目验证说明](../VERIFICATION.md)

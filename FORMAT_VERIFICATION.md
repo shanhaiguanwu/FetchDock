@@ -1,6 +1,6 @@
-# 全格式下载验证
+# 2026-10-30 全格式下载验证记录
 
-日期：2026-10-30。环境：Windows、Python 3.13.3、Node.js、jsdom 26.1.0、FFmpeg/ffprobe 9.0.2、yt-dlp 2026.10.26、pycryptodome 4.2.0。
+环境为 Windows、Python 3.13.3、Node.js、jsdom 26.1.0、FFmpeg/ffprobe 9.0.2、yt-dlp 2026.10.26 和 pycryptodome 4.2.0。当前发行版的验收范围见[项目验证说明](https://github.com/shanhaiguanwu/FetchDock/blob/main/VERIFICATION.md)。
 
 ## 结论
 
@@ -59,11 +59,11 @@
 在项目目录运行：
 
 ```powershell
-$env:FETCHDOCK_TEST_PYTHON = 'C:\Users\EDY\AppData\Local\Programs\Python\Python313\python.exe'
+$env:FETCHDOCK_TEST_PYTHON = (Get-Command python).Source
 node format_test.cjs
 ```
 
-本次成功运行的机器可读逐项结果：`.hallmark/formats-mOVGHm/results.json`。有效媒体、下载输出和隔离设置也保留在该目录下，不修改用户下载设置。
+命令会打印本次运行的目录，逐项结果保存在其中的 `results.json`。有效媒体、下载输出和隔离设置也位于该目录。`.hallmark/` 是本地测试输出目录。
 
 脚本动态读取声明的格式表，生成本机 HTTP 测试服务和隔离 GUI，再运行真实扩展传输代码。浏览器专属 API 用测试替身提供，未操作实际 Edge 页面。
 
