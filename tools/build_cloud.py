@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def render(source=None):
     if source is None:
-        source = (ROOT / "LinkSwift/LinkSwift.user.js").read_text(encoding="utf-8")
+        source = (ROOT / "upstream/LinkSwift-adapter/LinkSwift.user.js").read_text(encoding="utf-8")
     source = source[source.index("(function linkSwift($) {"):]
     start = source.find("\tfunction requestDownloaderLaunch()")
     if start < 0:

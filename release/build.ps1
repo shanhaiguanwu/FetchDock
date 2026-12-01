@@ -7,7 +7,7 @@ $env:PYTHONIOENCODING = 'utf-8'
 $projectRoot = Split-Path $PSScriptRoot -Parent
 Set-Location -LiteralPath $projectRoot
 $version = (Get-Content -LiteralPath 'package.json' -Raw | ConvertFrom-Json).version
-$pythonVersion = & $Python -c 'from app_version import VERSION; print(VERSION)'
+$pythonVersion = & $Python -c 'from fetchdock.app_version import VERSION; print(VERSION)'
 $extensionVersion = (Get-Content -LiteralPath 'browser_ext\manifest.json' -Raw | ConvertFrom-Json).version
 $lockVersions = & $Python -c 'import json; d=json.load(open(''package-lock.json'')); print(d[''version'']); print(d[''packages''][''''][''version''])'
 if ($LASTEXITCODE -ne 0 -or $lockVersions.Count -ne 2 -or
@@ -23,7 +23,7 @@ New-Item -ItemType Directory -Path "$stage\bin","$stage\licenses" -Force | Out-N
 foreach ($tool in @('ffmpeg.exe','ffprobe.exe','yt-dlp.exe','FFmpeg-LICENSE.txt','yt-dlp-LICENSE.txt','yt-dlp-THIRD_PARTY_LICENSES.txt')) {
     Copy-Item -LiteralPath (Join-Path 'bin' $tool) -Destination "$stage\bin" -Force
 }
-foreach ($file in @('LICENSE','ATTRIBUTION.md','FORMAT_VERIFICATION.md')) {
+foreach ($file in @('LICENSE','docs\ATTRIBUTION.md','docs\FORMAT_VERIFICATION.md')) {
     Copy-Item -LiteralPath $file -Destination $stage -Force
 }
 Copy-Item -LiteralPath 'release\INSTALL.md','release\THIRD_PARTY.md' -Destination $stage -Force

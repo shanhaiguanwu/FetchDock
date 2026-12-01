@@ -21,4 +21,4 @@
 
 - 核心下载逻辑负责校验服务器返回的 Range、内容长度和可比较的 ETag。续传身份规则见 [ADR-0002](0002-resume-identity.md)。
 - 新增运行依赖时，应记录启用条件、版本、分发方式及缺失依赖时的行为。Windows 发行组件见[第三方组件清单](../../release/THIRD_PARTY.md)。
-- `test_tls_backend.py` 覆盖可选 TLS 后端的可用性判断与标准库回退。打包回归使用有效媒体检查发行包附带的媒体能力，见[项目验证说明](../../VERIFICATION.md)。
+- `test_tls_backend.py` 覆盖可选 TLS 后端的可用性判断与标准库回退。打包回归使用有效媒体检查发行包附带的媒体能力，见[项目验证说明](../VERIFICATION.md)。

@@ -19,4 +19,4 @@ Windows x64，2026-10-30。本版使用 PyInstaller 6.22.3 和 Inno Setup 7.1.1�
 
 真实的应用、原生通信、下载和安装/卸载均已执行。没有代用户在 Edge 安装扩展，真实网盘账号、验证码、风控与 DRM 不在本次验证中。安装包未签名。
 
-测试数据和日志位于忽略的 `.publish`、`.hallmark` 目录，不包含在发布包或源码附件中。复现方法见 BUILD.md；格式范围详见项目 FORMAT_VERIFICATION.md。
+测试数据和日志位于忽略的 `.publish`、`.hallmark` 目录，不包含在发布包或源码附件中。复现方法见 BUILD.md；格式范围详见[格式验证记录](../docs/FORMAT_VERIFICATION.md)。

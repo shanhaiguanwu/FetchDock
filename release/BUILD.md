@@ -11,11 +11,11 @@
 
 ## 测试打包结果
 
-执行 `node format_test.cjs` 生成媒体样本，终端输出对应的 `.hallmark/formats-*/` 目录。执行 `python release/test_package.py .publish/dist/FetchDock <媒体样本目录>`，将第二个路径换成该次运行的 `media/` 路径。测试使用隔离用户设置和本机 HTTP 服务，临时注册原生宿主后恢复原注册。需要验证正式安装或卸载注册时，使用独立 Windows 账户或虚拟机。
+执行 `node tests/format_test.cjs` 生成媒体样本，终端输出对应的 `.hallmark/formats-*/` 目录。执行 `python release/test_package.py .publish/dist/FetchDock <媒体样本目录>`，将第二个路径换成该次运行的 `media/` 路径。测试使用隔离用户设置和本机 HTTP 服务，临时注册原生宿主后恢复原注册。需要验证正式安装或卸载注册时，使用独立 Windows 账户或虚拟机。
 
 验证安装后的应用界面时，可使用 `/VERYSILENT /VERIFYINSTALL=1 /DIR="独立测试目录"` 安装同一套程序文件。此模式跳过开始菜单快捷方式、浏览器宿主和 Windows 卸载项的注册。
 
-版本写在 `app_version.py`、`package.json`、`package-lock.json` 与 `browser_ext/manifest.json` 中，构建脚本会验证一致性。安装器构建参数采用同一版本，`release/FetchDock.iss` 也保留对应的默认版本。运行 `python -m unittest test_updater` 验证桌面更新，运行 `node --test browser_ext/tests/auto-update.test.js` 验证扩展重载。
+版本写在 `fetchdock/app_version.py`、`package.json`、`package-lock.json` 与 `browser_ext/manifest.json` 中，构建脚本会验证一致性。安装器构建参数采用同一版本，`release/FetchDock.iss` 也保留对应的默认版本。运行 `python -m unittest tests.test_updater` 验证桌面更新，运行 `node --test browser_ext/tests/auto-update.test.js` 验证扩展重载。
 
 ## 生成发行附件
 

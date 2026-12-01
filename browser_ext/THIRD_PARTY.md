@@ -9,8 +9,8 @@ extension runtime, background/native cloud requests, and one-click task delivery
 Its existing platform adapters and original author notices are retained.
 The combined extension containing this derivative is distributed under
 **AGPL-3.0-or-later**; see `cloud/LICENSE`. Corresponding source includes
-`LinkSwift/LinkSwift.user.js`, `tools/build_cloud.py`, the extension sources,
-`cloud_request.py`, `cloud_policy.json`, and `native_host.py` in this project.
+`upstream/LinkSwift-adapter/LinkSwift.user.js`, `tools/build_cloud.py`, the extension sources,
+`fetchdock/cloud_request.py`, `fetchdock/cloud_policy.json`, and `fetchdock/native_host.py` in this project.
 
 The local bundle includes these MIT-licensed dependencies, with their notices preserved:
 

@@ -79,7 +79,7 @@ test("invalid items reject before any POST, byte limit splits large headers", as
 });
 
 test("LinkSwift embeds the tested transport and all platform exits use the shared dispatcher", () => {
-  const script = fs.readFileSync(path.join(__dirname, "../../LinkSwift/LinkSwift.user.js"), "utf8");
+  const script = fs.readFileSync(path.join(__dirname, "../../upstream/LinkSwift-adapter/LinkSwift.user.js"), "utf8");
   const client = fs.readFileSync(path.join(__dirname, "../tdm-client.js"), "utf8").trim();
   assert.ok(script.includes(client));
   assert.equal((script.match(/await download.showResult\(\);/g) || []).length, 12);

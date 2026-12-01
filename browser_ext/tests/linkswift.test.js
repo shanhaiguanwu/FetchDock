@@ -48,7 +48,7 @@ function loadScript(options = {}) {
     else { ready = true; callback({ ok: true, port: 16788 }); }
   } } };
   if (options.bridge) vm.runInNewContext(fs.readFileSync(path.join(__dirname, "../linkswift-launch.js"), "utf8"), sandbox);
-  const script = fs.readFileSync(path.join(__dirname, "../../LinkSwift/LinkSwift.user.js"), "utf8")
+  const script = fs.readFileSync(path.join(__dirname, "../../upstream/LinkSwift-adapter/LinkSwift.user.js"), "utf8")
     .replace("\tmain.init();", "globalThis.testAPI = { download, temp, base, safeLogValue, requestDownloaderLaunch };");
   vm.runInNewContext(script, sandbox);
   return { ...sandbox.testAPI, requests, logs, pageMessages, timers, listeners, handlers,
