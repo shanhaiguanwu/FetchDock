@@ -6,9 +6,9 @@ $ErrorActionPreference = 'Stop'
 $env:PYTHONIOENCODING = 'utf-8'
 $projectRoot = Split-Path $PSScriptRoot -Parent
 Set-Location -LiteralPath $projectRoot
-$version = (Get-Content -LiteralPath 'package.json' -Raw | ConvertFrom-Json).version
+$version = (Get-Content -LiteralPath 'package.json' -Raw -Encoding UTF8 | ConvertFrom-Json).version
 $pythonVersion = & $Python -c 'from fetchdock.app_version import VERSION; print(VERSION)'
-$extensionVersion = (Get-Content -LiteralPath 'browser_ext\manifest.json' -Raw | ConvertFrom-Json).version
+$extensionVersion = (Get-Content -LiteralPath 'browser_ext\manifest.json' -Raw -Encoding UTF8 | ConvertFrom-Json).version
 $lockVersions = & $Python -c 'import json; d=json.load(open(''package-lock.json'')); print(d[''version'']); print(d[''packages''][''''][''version''])'
 if ($LASTEXITCODE -ne 0 -or $lockVersions.Count -ne 2 -or
     $version -ne $pythonVersion -or $version -ne $extensionVersion -or
@@ -29,9 +29,9 @@ foreach ($file in @('LICENSE','docs\ATTRIBUTION.md','docs\FORMAT_VERIFICATION.md
 Copy-Item -LiteralPath 'release\INSTALL.md','release\THIRD_PARTY.md' -Destination $stage -Force
 $prefix = & $Python -c 'import sys; print(sys.base_prefix)'
 Copy-Item -LiteralPath (Join-Path $prefix 'LICENSE.txt') -Destination "$stage\licenses\Python-LICENSE.txt" -Force
-$cryptoLicense = & $Python -c 'import importlib.metadata as m; d=m.distribution("pycryptodome"); print(d.locate_file(next(f for f in d.files if str(f).endswith("licenses/LICENSE.rst"))).parent)'
+$cryptoLicense = & $Python -c 'import importlib.metadata as m; d=m.distribution(''pycryptodome''); print(d.locate_file(next(f for f in d.files if str(f).endswith(''licenses/LICENSE.rst''))).parent)'
 Copy-Item -LiteralPath $cryptoLicense -Destination "$stage\licenses\pycryptodome" -Recurse -Force
-$additionalLicenses = & $Python -c 'import importlib.metadata as m, json; print(json.dumps([{"package": n, "path": str(d.locate_file(f))} for n in ("pyinstaller", "cffi", "pycparser") for d in [m.distribution(n)] for f in d.files if any(x in str(f).lower() for x in ("license", "copying")) and not str(f).endswith(".py")]))' | ConvertFrom-Json
+$additionalLicenses = & $Python -c 'import importlib.metadata as m, json; print(json.dumps([{''package'': n, ''path'': str(d.locate_file(f))} for n in (''pyinstaller'', ''cffi'', ''pycparser'') for d in [m.distribution(n)] for f in d.files if any(x in str(f).lower() for x in (''license'', ''copying'')) and not str(f).endswith(''.py'')]))' | ConvertFrom-Json
 foreach ($license in $additionalLicenses) {
     $licenseDir = Join-Path "$stage\licenses" $license.package
     New-Item -ItemType Directory -Path $licenseDir -Force | Out-Null

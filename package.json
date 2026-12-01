@@ -1,6 +1,6 @@
 {
   "name": "fetchdock",
-  "version": "2.0.7",
+  "version": "2.0.8",
   "private": true,
   "description": "Desktop downloader with an integrated cloud-drive browser extension",
   "license": "AGPL-3.0-or-later",

@@ -18,17 +18,17 @@ FetchDock 是 Windows 多线程下载器，支持下载队列、断点续传和�
 
 | 下载项 | 用途 | 安装方式 |
 | --- | --- | --- |
-| [Windows x64 2.0.7](https://github.com/shanhaiguanwu/FetchDock/releases/tag/FetchDock-v2.0.7) | 桌面多线程下载器 | 运行 `windows-x64-setup.exe`，或完整解压 `windows-x64-portable.zip` 后运行 `FetchDock.exe`。 |
-| [桌面配套扩展 2.0.7](https://github.com/shanhaiguanwu/FetchDock/releases/download/FetchDock-v2.0.7/FetchDock-2.0.7-browser-extension.zip) | 右键推送、网盘取链和自动接管 | 搭配桌面版运行。加载安装目录中的 `browser_ext`，或加载扩展 ZIP 解压后含 `manifest.json` 的文件夹，再按[扩展说明](browser_ext/安装说明.md)连接桌面程序。 |
+| [Windows x64 2.0.8](https://github.com/shanhaiguanwu/FetchDock/releases/tag/FetchDock-v2.0.8) | 桌面多线程下载器 | 运行 `windows-x64-setup.exe`，或完整解压 `windows-x64-portable.zip` 后运行 `FetchDock.exe`。 |
+| [桌面配套扩展 2.0.8](https://github.com/shanhaiguanwu/FetchDock/releases/download/FetchDock-v2.0.8/FetchDock-2.0.8-browser-extension.zip) | 右键推送、网盘取链和自动接管 | 搭配桌面版运行。加载安装目录中的 `browser_ext`，或加载扩展 ZIP 解压后含 `manifest.json` 的文件夹，再按[扩展说明](browser_ext/安装说明.md)连接桌面程序。 |
 | [纯浏览器版 2.0.5](https://github.com/shanhaiguanwu/FetchDock/releases/tag/FetchDock-browser-v2.0.5) | 右键下载 HTTP(S) 链接、图片和有直接地址的媒体，批量下载勾选的网页资源 | 解压 `browser-only.zip`。在 `edge://extensions/` 或 `chrome://extensions/` 开启开发人员模式，选择「加载解压缩的扩展」，选中包含 `manifest.json` 的文件夹。 |
 
 使用纯浏览器版批量下载时，点击工具栏上的扩展图标，勾选资源后点击「下载选中资源」。可以在浏览器的下载列表查看进度。
 
 Windows 安装、覆盖升级及 SHA-256 校验见[安装说明](release/INSTALL.md)。纯浏览器版的 SHA-256 列在其发布说明中。自行构建见[打包说明](release/BUILD.md)。
 
-FetchDock 2.0.7 起从独立仓库检查更新。2.0.6 及更早的桌面版仍查询[旧发行页](https://github.com/shanhaiguanwu/Codex_workspace/releases)，可手动下载 2.0.7 安装包覆盖安装来切换更新来源。
+FetchDock 2.0.7 起从独立仓库检查更新。2.0.6 及更早的桌面版仍查询[旧发行页](https://github.com/shanhaiguanwu/Codex_workspace/releases)，可手动下载 2.0.8 安装包覆盖安装来切换更新来源。
 
-[2.0.7 更新记录](release/RELEASE-2.0.7.md) · [2.0.6 更新记录](release/RELEASE-2.0.6.md) · [2.0.5 更新记录](release/RELEASE-2.0.5.md) · [2.0.4 更新记录](release/RELEASE-2.0.4.md) · [2.0.2 更新记录](release/RELEASE-2.0.2.md) · [2.0.2 验证记录](release/VERIFICATION-2.0.2.md)
+[2.0.8 更新记录](release/RELEASE-2.0.8.md) · [2.0.7 更新记录](release/RELEASE-2.0.7.md) · [2.0.6 更新记录](release/RELEASE-2.0.6.md) · [2.0.5 更新记录](release/RELEASE-2.0.5.md) · [2.0.4 更新记录](release/RELEASE-2.0.4.md) · [2.0.2 更新记录](release/RELEASE-2.0.2.md) · [2.0.2 验证记录](release/VERIFICATION-2.0.2.md)
 
 ## 从源码运行
 
@@ -124,7 +124,7 @@ FetchDock/
 | --- | --- | --- |
 | 源码运行 | AES-128 加密 HLS | 执行 `python -m pip install -r requirements.txt`。 |
 | 源码运行 | 媒体转封装和视频站点下载 | 将 FFmpeg、ffprobe 和 yt-dlp 放入项目 `bin/` 或加入 `PATH`。 |
-| 源码运行 | 可选的 TLS 后端 | 为运行 FetchDock 的解释器安装 `curl_cffi`，在界面开启「TLS 指纹伪装」。2.0.7 Windows 发行包使用标准库 TLS 后端。 |
+| 源码运行 | 可选的 TLS 后端 | 为运行 FetchDock 的解释器安装 `curl_cffi`，在界面开启「TLS 指纹伪装」。2.0.8 Windows 发行包使用标准库 TLS 后端。 |
 
 ## 本机文件与凭据
 
