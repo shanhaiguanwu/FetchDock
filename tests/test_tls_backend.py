@@ -36,6 +36,24 @@ class BundledTlsTests(unittest.TestCase):
                 with self.assertRaisesRegex(tls_backend.TlsBackendUnavailable, "校验失败"):
                     tls_backend.install_bundled(root / "cache")
 
+    @unittest.skipUnless(os.name == "nt", "Windows extended-length paths")
+    def test_install_keeps_extended_path_for_native_import(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            cache = root / ("nested-profile-" * 10) / "cache"
+            dll = "curl_cffi.libs/libcurl-impersonate-fixture.dll"
+            with zipfile.ZipFile(root / "tls-backend.zip", "w") as archive:
+                archive.writestr(dll, b"fixture")
+            with (patch.object(tls_backend, "APP_ROOT", root),
+                  patch.object(tls_backend.sys, "path", []),
+                  patch.object(tls_backend.importlib, "import_module", return_value=object())):
+                tls_backend.install_bundled(cache)
+                import_path, = tls_backend.sys.path
+                self.assertTrue(import_path.startswith("\\\\?\\"))
+                installed = Path(import_path) / dll
+                self.assertGreater(len(str(installed)) - 4, 260)
+                self.assertEqual(installed.read_bytes(), b"fixture")
+
     def test_checkbox_installs_only_when_enabled_and_stops_using_backend_when_cleared(self):
         app = Mock()
         app._apply_tls_backend.side_effect = lambda: DownloaderApp._apply_tls_backend(app)

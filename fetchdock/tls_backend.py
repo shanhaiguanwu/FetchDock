@@ -56,13 +56,25 @@ class TlsBackendUnavailable(RuntimeError):
     """curl_cffi 未安装、版本不兼容或调用失败。调用方应退回 urllib。"""
 
 
+def _bundle_path(path):
+    if os.name == "nt":
+        # Keep the extended path through extraction and import so Windows can load the DLLs.
+        path = os.path.abspath(path)
+        if not path.startswith("\\\\?\\"):
+            if path.startswith("\\\\"):
+                path = "\\\\?\\UNC\\" + path[2:]
+            else:
+                path = "\\\\?\\" + path
+    return Path(path).resolve()
+
+
 def install_bundled(cache_dir):
     """Install the release payload in a private, content-versioned directory."""
-    payload = APP_ROOT / "tls-backend.zip"
     try:
+        payload = _bundle_path(APP_ROOT / "tls-backend.zip")
         with payload.open("rb") as source:
             version = hashlib.file_digest(source, "sha256").hexdigest()
-        cache_dir = Path(cache_dir).resolve()
+        cache_dir = _bundle_path(cache_dir)
         cache_dir.mkdir(parents=True, exist_ok=True)
         destination = cache_dir / version
         with zipfile.ZipFile(payload) as archive:
