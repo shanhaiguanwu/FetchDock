@@ -38,7 +38,15 @@ def apply_theme(root, mode):
     return style
 
 
-def _rounded_image(root, width, height, radius, background, fill, border, stroke=1):
+def _blend(foreground, background, amount):
+    """Mix two #RRGGBB colors. Used for the 45% ivory dim state on 浅黑."""
+    def channel(index):
+        return round(int(foreground[index:index + 2], 16) * amount
+                     + int(background[index:index + 2], 16) * (1 - amount))
+    return "#%02x%02x%02x" % (channel(1), channel(3), channel(5))
+
+
+def _rounded_image(root, width, height, radius, background, fill, border, stroke=1, dashed=False):
     """Draw a two-color, stretchable shape without antialiasing or image libraries."""
     def inside(x, y, inset):
         if not (inset <= x < width - inset and inset <= y < height - inset):
@@ -47,11 +55,17 @@ def _rounded_image(root, width, height, radius, background, fill, border, stroke
         dy = max(radius - y - .5, y + .5 - (height - radius), 0)
         return dx * dx + dy * dy <= (radius - inset) ** 2
 
-    pixels = [
-        [fill if inside(x, y, stroke) else border if inside(x, y, 0) else background
-         for x in range(width)]
-        for y in range(height)
-    ]
+    pixels = []
+    for y in range(height):
+        row = []
+        for x in range(width):
+            if inside(x, y, stroke):
+                row.append(fill)
+            elif inside(x, y, 0) and not (dashed and (x + y) % 4 >= 2):
+                row.append(border)
+            else:
+                row.append(background)
+        pixels.append(row)
     image = PhotoImage(master=root, width=width, height=height)
     image.put(" ".join("{" + " ".join(row) + "}" for row in pixels))
     return image
@@ -62,17 +76,17 @@ def _configure_theme(style, root, bg, fg):
     scale = max(1.0, root.winfo_fpixels("1i") / 96)
     radius = round(9 * scale)
 
-    def shape(radius, fill, border, stroke=1, size=None):
+    def shape(radius, fill, border, stroke=1, size=None, dashed=False):
         # Tk tiles the middle of each image. Wider tiles avoid per-pixel redraws.
         width, height = size or (2 * radius + 25, 2 * radius + 25)
-        image = _rounded_image(root, width, height, radius, bg, fill, border, stroke)
+        image = _rounded_image(root, width, height, radius, bg, fill, border, stroke, dashed)
         images.append(image)
         return image
 
     outline = shape(radius, bg, fg)
     focus = shape(radius, bg, fg, 2)
     filled = shape(radius, fg, fg)
-    bare = shape(radius, bg, bg)
+    dashed = shape(radius, bg, fg, dashed=True)
     inset = shape(radius, fg, bg, 2)
 
     def element(name, image, *states, border=radius, padding=2, width=None, height=None):
@@ -81,10 +95,11 @@ def _configure_theme(style, root, bg, fg):
                              width=2 * border + 1 if width is None else width,
                              height=2 * border + 1 if height is None else height)
 
-    element("Button.border", outline, ("disabled", bare), ("pressed", filled),
+    element("Button.border", outline, ("disabled", dashed), ("pressed", filled),
             ("active", filled), ("focus", focus))
-    element("Primary.Button.border", filled, ("disabled", bare), ("pressed", outline),
-            ("focus", inset), ("active", inset))
+    # Primary stays ivory when pressed; the label underline is a second style.
+    element("Primary.Button.border", filled, ("disabled", dashed), ("focus", inset))
+    element("Dim.Button.border", dashed)
     element("Entry.field", outline, ("focus", focus))
     element("Spinbox.field", outline, ("focus", focus), padding=(2, 2, 5, 2))
     panel_radius = round(14 * scale)
@@ -108,9 +123,29 @@ def _configure_theme(style, root, bg, fg):
     style.configure("TSeparator", background=fg)
     style.configure("TButton", padding=(12, 6), anchor="center")
     style.map("TButton", foreground=[("disabled", fg), ("pressed", bg), ("active", bg)])
-    style.configure("Primary.TButton", padding=(14, 8), foreground=bg)
-    style.map("Primary.TButton", foreground=[("disabled", fg), ("pressed", fg), ("!disabled", bg)])
+    style.configure("Primary.TButton", padding=(14, 8), foreground=bg,
+                    font=("Microsoft YaHei UI", 10, "bold"))
+    style.map("Primary.TButton", foreground=[("disabled", fg), ("!disabled", bg)])
+    style.configure("PrimaryPressed.TButton", padding=(14, 8), foreground=bg,
+                    font=("Microsoft YaHei UI", 10, "bold underline"))
+    style.layout("PrimaryPressed.TButton", [
+        ("Primary.Button.border", {"sticky": "nsew", "children": [
+            ("Button.padding", {"sticky": "nsew", "children": [
+                ("Button.label", {"sticky": "nsew"})]})]})])
+    style.map("PrimaryPressed.TButton", foreground=[("!disabled", bg)])
     style.configure("Quiet.TButton", padding=(10, 5))
+    dim = _blend(fg, bg, 0.45)
+    style.configure("Dim.TButton", padding=(10, 5), foreground=dim)
+    style.map("Dim.TButton", foreground=[("disabled", dim)])
+    style.layout("Dim.TButton", [
+        ("Dim.Button.border", {"sticky": "nsew", "children": [
+            ("Button.padding", {"sticky": "nsew", "children": [
+                ("Button.label", {"sticky": "nsew"})]})]})])
+    style.layout("Icon.TButton", [
+        ("Button.padding", {"sticky": "nsew", "children": [
+            ("Button.label", {"sticky": "nsew"})]})])
+    style.configure("Icon.TButton", padding=0, borderwidth=0)
+    style.map("Icon.TButton", background=[("active", bg), ("pressed", bg)])
 
     for name in ("TEntry", "TSpinbox"):
         style.configure(name, padding=(8, 6), fieldbackground=bg, arrowsize=13,
@@ -118,6 +153,7 @@ def _configure_theme(style, root, bg, fg):
         style.map(name, fieldbackground=[("readonly", bg), ("disabled", bg)],
                   foreground=[("disabled", fg)], background=[("active", bg), ("pressed", bg)],
                   arrowcolor=[("active", fg), ("pressed", fg)])
+    style.configure("Path.TEntry", padding=(8, 6, 28, 6))
 
     check_size = round(15 * scale)
     unchecked = shape(4, bg, fg, size=(check_size, check_size))
@@ -133,10 +169,13 @@ def _configure_theme(style, root, bg, fg):
 
     style.configure("Treeview", fieldbackground=bg, rowheight=round(40 * scale),
                     borderwidth=0, relief="flat")
-    style.map("Treeview", background=[("selected", fg)], foreground=[("selected", bg)])
-    style.configure("Treeview.Heading", background=fg, foreground=bg, font=FONTS["small"],
-                    padding=(10, 9), relief="flat", borderwidth=0)
-    style.map("Treeview.Heading", background=[("active", fg), ("pressed", fg)])
+    # Selected row keeps the surface color. The filename weight and the rule are drawn by the app.
+    style.map("Treeview", background=[("selected", bg)], foreground=[("selected", fg)])
+    style.configure("Treeview.Heading", background=bg, foreground=fg,
+                    font=("Microsoft YaHei UI", 9, "bold"),
+                    padding=(8, 6), relief="flat", borderwidth=0)
+    style.map("Treeview.Heading", background=[("active", bg), ("pressed", bg)],
+              foreground=[("active", fg), ("pressed", fg)])
 
     track = shape(4, bg, fg)
     fill = shape(3, fg, fg)
@@ -188,7 +227,10 @@ class TextPrompt(simpledialog.Dialog):
     def buttonbox(self):
         box = ttk.Frame(self, padding=(20, 6, 20, 16))
         box.pack(fill="x")
-        ttk.Button(box, text="确定", style="Primary.TButton", command=self.ok).pack(side="right")
+        ok = ttk.Button(box, text="确定", style="Primary.TButton", command=self.ok)
+        ok.pack(side="right")
+        ok.bind("<ButtonPress-1>", lambda e: ok.configure(style="PrimaryPressed.TButton"))
+        ok.bind("<ButtonRelease-1>", lambda e: ok.configure(style="Primary.TButton"))
         ttk.Button(box, text="取消", command=self.cancel).pack(side="right", padx=(0, 8))
         self.bind("<Return>", self.ok)
         self.bind("<Escape>", self.cancel)

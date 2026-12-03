@@ -16,6 +16,7 @@ tkinter 中文图形界面（黑白下载工作台）
 import json
 import os
 import queue
+import subprocess
 import time
 import threading
 import urllib.request
@@ -24,6 +25,7 @@ from concurrent.futures import Future
 from pathlib import Path
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
+import tkinter.font as tkfont
 import secrets
 
 from .downloader import (DownloadTask, make_command_refresh, http_open,
@@ -52,6 +54,12 @@ STATE_CN = {
     "queued": "排队中", "expired": "源已过期",
     "error": "失败", "cancelled": "已取消",
 }
+# 状态不用第二种颜色，只用象牙标记的形状。失败的虚线下划线无法只画在表格的一格里。
+_STATE_MARK = {"probing": "● ", "running": "● ", "merging": "● ", "done": "■ ", "expired": "○ "}
+
+
+def state_label(state):
+    return _STATE_MARK.get(state, "") + STATE_CN.get(state, state)
 
 
 # 界面设置与未完成任务持久化：%APPDATA%/tdm_downloader/
@@ -163,8 +171,8 @@ class DownloaderApp(tk.Tk):
                 self.iconbitmap(default=os.path.join(icon_dir, "app-icon.ico"))
         except tk.TclError:
             pass
-        self.geometry("1240x820")
-        self.minsize(1040, 740)
+        self.geometry("1280x840")
+        self.minsize(1120, 740)
 
         self.log_queue = queue.Queue()
         self.tasks = []            # 所有任务对象（含已完成的）
@@ -216,194 +224,164 @@ class DownloaderApp(tk.Tk):
 
     def _build_ui(self):
         apply_theme(self, self.theme_mode)
-        bg, fg = PALETTES[self.theme_mode]
+        self._bg, self._fg = PALETTES[self.theme_mode]
+        self._open_menu = None
+        self._last_error_line = None
+        self._hover_item = None
+        self._rate_wrapped = False
+        self._full_name = "选择一个任务"
+        self._error_text = ""
+        self._error_state = None
+        self._glyphs = {}
+        self._glyph_holders = []
+        self._status_dots = []
         self.columnconfigure(0, weight=1)
         self.rowconfigure(1, weight=1)
 
-        mast = ttk.Frame(self, padding=(24, 14))
-        mast.grid(row=0, column=0, sticky="ew")
-        ttk.Label(mast, text="FetchDock", style="Brand.TLabel").pack(side="left")
-        ttk.Label(mast, text="多线程下载器", style="Small.TLabel").pack(side="left", padx=12)
-        self.theme_label = tk.StringVar(value=self._theme_button_text())
-        ttk.Button(mast, textvariable=self.theme_label, width=12,
-                   command=self._toggle_theme).pack(side="right")
+        self._build_titlebar()
+        content = ttk.Frame(self, padding=(20, 12, 20, 12))
+        content.grid(row=1, column=0, sticky="nsew")
+        content.columnconfigure(0, weight=1)
+        content.rowconfigure(1, weight=1)
+        content.rowconfigure(0, minsize=176)
 
-        body = ttk.Frame(self, padding=(24, 0, 24, 0))
-        body.grid(row=1, column=0, sticky="nsew")
-        body.columnconfigure(1, weight=1)
-        body.rowconfigure(0, weight=1)
+        top = ttk.Frame(content)
+        top.grid(row=0, column=0, sticky="ew", pady=(0, 12))
+        top.columnconfigure(0, weight=3)
+        top.columnconfigure(1, weight=2)
+        self._build_new_card(top)
+        self._build_file_card(top)
+        self._build_queue(content)
+        self._build_log(content)
+        self._build_menus()
+        self._rebuild_glyphs()
+        self._refresh_copy_button()
+        self.bind_all("<Button-1>", self._maybe_close_menu, add="+")
+        self.bind_all("<Escape>", self._on_escape, add="+")
+        self._update_progress(time.time())
+        self.after_idle(self.url_entry.focus_set)
+        if os.name == "nt":
+            self.after_idle(self._use_client_caption)
 
-        # 参数台可独立滚动；小窗口展开高级设置也不会挤掉任务表。
-        rail = ttk.Frame(body, style="Card.TFrame", width=300, padding=6)
-        rail.grid(row=0, column=0, sticky="ns", padx=(0, 20))
-        rail.grid_propagate(False)
-        rail.columnconfigure(0, weight=1)
-        rail.rowconfigure(0, weight=1)
-        self.settings_canvas = tk.Canvas(
-            rail, background=bg, highlightthickness=0,
-            width=284, borderwidth=0)
-        self.settings_canvas.grid(row=0, column=0, sticky="nsew")
-        rail_scroll = Scrollbar(rail, orient="vertical",
-                                   command=self.settings_canvas.yview)
-        rail_scroll.grid(row=0, column=1, sticky="ns")
-        self.settings_canvas.configure(yscrollcommand=rail_scroll.set)
-        settings = ttk.Frame(self.settings_canvas, padding=(12, 12, 12, 8))
-        self._settings_window = self.settings_canvas.create_window((0, 0), window=settings, anchor="nw")
-        self._settings_width = None
-        self._settings_region = None
-        settings.bind("<Configure>", self._update_settings_region)
-        self.settings_canvas.bind("<Configure>", self._resize_settings)
-        self.bind("<MouseWheel>", self._scroll_settings)
-        self.bind("<FocusIn>", self._reveal_setting)
+    def _build_titlebar(self):
+        bar = tk.Frame(self, height=40, bg=self._bg, highlightthickness=0, bd=0)
+        bar.pack_propagate(False)
+        bar.grid(row=0, column=0, sticky="ew")
+        self.titlebar = bar
+        left = tk.Frame(bar, bg=self._bg, highlightthickness=0, bd=0)
+        left.pack(side="left", fill="y", padx=(12, 0))
+        self._title_left = left
+        self._mark = ttk.Label(left)
+        self._mark.pack(side="left", pady=12)
+        if getattr(self, "_app_icon", None) is not None:
+            self._mark_image = self._app_icon.subsample(max(1, self._app_icon.width() // 16))
+            self._mark.configure(image=self._mark_image)
+        self._back = self._chrome_glyph(left, "back", "后退", (16, 0))
+        self._forward = self._chrome_glyph(left, "forward", "前进", (10, 0))
+        menus = tk.Frame(left, bg=self._bg, highlightthickness=0, bd=0)
+        menus.pack(side="left", padx=(16, 0))
+        self._menu_buttons = {}
+        for name in ("文件", "编辑", "视图", "帮助"):
+            label = ttk.Label(menus, text=name, cursor="hand2")
+            label.pack(side="left", padx=(0, 16), pady=10)
+            label.bind("<Button-1>", lambda e, n=name, w=label: self._toggle_menu(n, w))
+            self._menu_buttons[name] = label
+        right = tk.Frame(bar, bg=self._bg, highlightthickness=0, bd=0)
+        right.pack(side="right", fill="y", padx=(0, 8))
+        self._title_right = right
+        self._close_glyph = self._chrome_glyph(right, "close", "关闭窗口", (0, 0), "right", self._on_close)
+        self._zoom_glyph = self._chrome_glyph(right, "max", "最大化或还原", (0, 14), "right", self._toggle_zoom)
+        self._min_glyph = self._chrome_glyph(right, "min", "最小化", (0, 14), "right", self.iconify)
+        for widget in (bar, left, right, self._mark):
+            widget.bind("<ButtonPress-1>", self._begin_drag)
+            widget.bind("<B1-Motion>", self._drag_window)
+            widget.bind("<ButtonRelease-1>", lambda e: setattr(self, "_drag_origin", None))
 
-        ttk.Label(settings, text="新建下载", style="Heading.TLabel").pack(anchor="w", pady=(0, 12))
-        ttk.Label(settings, text="下载地址").pack(anchor="w")
+    def _chrome_glyph(self, parent, kind, tip, padx, side="left", command=None):
+        canvas = tk.Canvas(parent, width=16, height=16, highlightthickness=0, bd=0, bg=self._bg)
+        canvas.pack(side=side, padx=padx, pady=12)
+        canvas._glyph = kind
+        canvas.bind("<Enter>", lambda e, w=canvas, text=tip: self._show_tip(w, text))
+        canvas.bind("<Leave>", lambda e: self._hide_tip())
+        if command is not None:
+            canvas.bind("<Button-1>", lambda e, fn=command: fn())
+        self._glyph_holders.append(canvas)
+        return canvas
+
+    def _build_new_card(self, top):
+        card = ttk.Frame(top, style="Card.TFrame", padding=12)
+        card.grid(row=0, column=0, sticky="nsew", padx=(0, 12))
+        self.new_card = card
+        ttk.Label(card, text="新建下载", style="Section.TLabel").pack(anchor="w", pady=(0, 8))
+        ttk.Label(card, text="下载地址").pack(anchor="w")
+        url_row = ttk.Frame(card)
+        url_row.pack(fill="x", pady=(4, 0))
         self.url_var = tk.StringVar()
-        self.url_entry = ttk.Entry(settings, textvariable=self.url_var, width=22)
-        self.url_entry.pack(fill="x", pady=(6, 6))
+        self.url_entry = ttk.Entry(url_row, textvariable=self.url_var)
+        self.url_entry.pack(side="left", fill="x", expand=True)
         self.url_entry.bind("<Return>", lambda e: self._add_task())
-        ttk.Button(settings, text="添加任务", style="Primary.TButton",
-                   command=self._add_task).pack(fill="x")
-        ttk.Label(settings, text="自动识别下载类型  /  Enter 添加",
-                  style="Small.TLabel").pack(anchor="w", pady=(4, 10))
-
-        ttk.Label(settings, text="保存位置").pack(anchor="w")
+        add = ttk.Button(url_row, text="添加任务", style="Primary.TButton", command=self._add_task)
+        add.pack(side="left", padx=(8, 0))
+        add.bind("<ButtonPress-1>", lambda e: add.configure(style="PrimaryPressed.TButton"))
+        add.bind("<ButtonRelease-1>", lambda e: add.configure(style="Primary.TButton"))
+        ttk.Label(card, text="自动识别下载类型  /  Enter 添加",
+                  style="Small.TLabel").pack(anchor="w", pady=(4, 8))
+        ttk.Label(card, text="保存位置").pack(anchor="w")
+        self._path_row = ttk.Frame(card)
+        self._path_row.pack(fill="x", pady=(4, 0))
         self.dir_var = tk.StringVar(value=self._cfg.get("dir", os.path.join(os.path.expanduser("~"), "Downloads")))
-        ttk.Entry(settings, textvariable=self.dir_var, width=22).pack(fill="x", pady=(6, 2))
-        directory_actions = ttk.Frame(settings)
-        directory_actions.pack(fill="x", pady=(0, 8))
-        ttk.Button(directory_actions, text="选择目录",
-                   command=self._choose_dir).pack(side="left")
-        ttk.Button(directory_actions, text="打开目录",
-                   command=self._open_dir).pack(side="right")
-
-        parallel = ttk.Frame(settings)
-        parallel.pack(fill="x")
-        parallel.columnconfigure((0, 1), weight=1, uniform="parallel")
-        ttk.Label(parallel, text="每项线程").grid(row=0, column=0, sticky="w")
-        ttk.Label(parallel, text="同时下载").grid(row=0, column=1, sticky="w", padx=(12, 0))
+        path_host = ttk.Frame(self._path_row)
+        path_host.pack(side="left", fill="x", expand=True)
+        self.dir_entry = ttk.Entry(path_host, textvariable=self.dir_var, style="Path.TEntry")
+        self.dir_entry.pack(fill="x")
+        self._dir_icon = ttk.Label(path_host, cursor="hand2")
+        self._dir_icon.place(relx=1, x=-8, rely=0.5, anchor="e")
+        self._dir_icon.bind("<Button-1>", lambda e: self._choose_dir())
+        self._tip_bind(self._dir_icon, "选择保存目录")
+        self._open_dir_button = ttk.Button(self._path_row, text="打开目录", command=self._open_dir)
+        self._open_dir_button.pack(side="left", padx=(8, 0))
+        self._rate_group = ttk.Frame(card)
+        self._rate_group.pack(in_=self._path_row, side="left", padx=(8, 0))
+        ttk.Label(self._rate_group, text="每项线程").pack(side="left")
         self.threads_var = tk.IntVar(value=self._cfg.get("threads", 8))
-        ttk.Spinbox(parallel, from_=1, to=64, textvariable=self.threads_var,
-                    width=4).grid(row=1, column=0, sticky="ew", pady=(6, 10))
-        self.max_tasks_var = tk.IntVar(value=self.max_concurrent)
-        max_tasks = ttk.Spinbox(parallel, from_=1, to=16, textvariable=self.max_tasks_var,
-                               width=4, command=self._on_max_tasks_change)
-        max_tasks.grid(row=1, column=1, sticky="ew", padx=(12, 0), pady=(6, 10))
-        max_tasks.bind("<FocusOut>", lambda e: self._on_max_tasks_change())
-        max_tasks.bind("<Return>", lambda e: self._on_max_tasks_change())
-        ttk.Label(settings, text="限速  KB/s").pack(anchor="w")
+        ttk.Spinbox(self._rate_group, from_=1, to=64, textvariable=self.threads_var,
+                    width=4).pack(side="left", padx=(8, 12))
+        ttk.Label(self._rate_group, text="限速 KB/s").pack(side="left")
         self.rate_var = tk.StringVar(value=str(self._cfg.get("rate", 0)))
-        ttk.Entry(settings, textvariable=self.rate_var, width=22).pack(fill="x", pady=(8, 4))
-        ttk.Label(settings, text="0 表示不限速", style="Small.TLabel").pack(anchor="w")
-        self.advanced_button = ttk.Button(rail, text="+  代理与自动续链",
-                                          command=self._toggle_advanced)
-        self.advanced_button.grid(row=1, column=0, columnspan=2, sticky="ew", padx=16, pady=(6, 0))
-        self.advanced_panel = ttk.Frame(settings)
-        ttk.Label(self.advanced_panel, text="代理（可选）").pack(anchor="w", pady=(12, 0))
-        self.proxy_var = tk.StringVar(value=str(self._cfg.get("proxy", "")))
-        ttk.Entry(self.advanced_panel, textvariable=self.proxy_var, width=22).pack(fill="x", pady=(8, 4))
-        self.proxy_hint_var = tk.StringVar(value="")
-        ttk.Label(self.advanced_panel, textvariable=self.proxy_hint_var, wraplength=225,
-                  style="Small.TLabel").pack(anchor="w")
-        self.proxy_var.trace_add("write", self._on_proxy_change)
-        ttk.Label(self.advanced_panel, text="续链命令（可选）").pack(anchor="w", pady=(16, 0))
-        self.refresh_cmd_var = tk.StringVar(value=str(self._cfg.get("refresh_cmd", "")))
-        self._refresh_command = self.refresh_cmd_var.get()
-        self.refresh_cmd_var.trace_add("write", lambda *_: setattr(
-            self, "_refresh_command", self.refresh_cmd_var.get().strip()))
-        ttk.Entry(self.advanced_panel, textvariable=self.refresh_cmd_var, width=22).pack(fill="x", pady=(8, 4))
-        ttk.Button(self.advanced_panel, text="续链说明",
-                   command=self._show_refresh_help).pack(anchor="w")
-        self.bridge_panel = ttk.Frame(rail, padding=(16, 8, 16, 12))
-        self.bridge_panel.grid(row=2, column=0, columnspan=2, sticky="ew")
-        self.bridge_var = tk.BooleanVar(
-            value=bool(self._cfg.get("browser_bridge", True)))
-        ttk.Checkbutton(self.bridge_panel, text="浏览器增强", variable=self.bridge_var,
-                        command=self._on_bridge_toggle).pack(anchor="w")
-        self.bridge_status_var = tk.StringVar(value="未启动")
-        ttk.Label(self.bridge_panel, textvariable=self.bridge_status_var, wraplength=225,
-                  style="Small.TLabel").pack(anchor="w")
-        ttk.Button(self.bridge_panel, text="安装说明",
-                   command=self._show_bridge_help).pack(anchor="w", pady=(4, 0))
-        # 可选 TLS 后端由用户显式启用。
-        self.tls_var = tk.BooleanVar(value=bool(self._cfg.get("tls_impersonate", False)))
-        ttk.Checkbutton(self.bridge_panel, text="TLS 指纹伪装",
-                        variable=self.tls_var,
-                        command=self._on_tls_toggle).pack(anchor="w", pady=(6, 0))
-        self.tls_status_var = tk.StringVar(value="")
-        ttk.Label(self.bridge_panel, textvariable=self.tls_status_var, wraplength=225,
-                  style="Small.TLabel").pack(anchor="w")
+        ttk.Entry(self._rate_group, textvariable=self.rate_var, width=6).pack(side="left", padx=(8, 0))
+        ttk.Label(self._rate_group, text="0 表示不限速", style="Small.TLabel").pack(side="left", padx=(8, 0))
+        card.bind("<Configure>", self._reflow_path)
 
-        workspace = ttk.Frame(body)
-        workspace.grid(row=0, column=1, sticky="nsew")
-        workspace.columnconfigure(0, weight=1)
-        workspace.rowconfigure(1, weight=1)
-        queue_header = ttk.Frame(workspace)
-        queue_header.grid(row=0, column=0, sticky="ew", pady=(0, 18))
-        ttk.Label(queue_header, text="下载队列", style="Heading.TLabel").pack(side="left")
-        self.queue_var = tk.StringVar(value="0 个任务")
-        ttk.Label(queue_header, textvariable=self.queue_var,
-                  style="Small.TLabel").pack(side="left", padx=16)
-        ttk.Button(queue_header, text="恢复断点任务", style="Quiet.TButton",
-                   command=self._import_resume_meta).pack(side="right")
-
-        mid = ttk.Frame(workspace, style="Card.TFrame", padding=(8, 8, 6, 6))
-        mid.grid(row=1, column=0, sticky="nsew")
-        mid.columnconfigure(0, weight=1)
-        mid.rowconfigure(0, weight=1)
-        cols = ("name", "state", "size", "speed", "progress")
-        self.tree = ttk.Treeview(mid, columns=cols, show="headings", height=5,
-                                 selectmode="browse", takefocus=True)
-        self.tree.heading("name", text="文件名")
-        self.tree.heading("name", anchor="w")
-        self.tree.heading("state", text="状态")
-        self.tree.heading("size", text="大小")
-        self.tree.heading("speed", text="速度")
-        self.tree.heading("progress", text="进度")
-        self.tree.column("name", width=270, minwidth=130, anchor="w")
-        for col, width in (("state", 80), ("size", 100), ("speed", 105), ("progress", 75)):
-            self.tree.column(col, width=width, minwidth=width, stretch=False, anchor="center")
-        vsb = Scrollbar(mid, orient="vertical", command=self.tree.yview)
-        hsb = Scrollbar(mid, orient="horizontal", command=self.tree.xview)
-        self.tree.configure(yscrollcommand=vsb.set, xscrollcommand=hsb.set)
-        self.tree.grid(row=0, column=0, sticky="nsew")
-        vsb.grid(row=0, column=1, sticky="ns")
-        hsb.grid(row=1, column=0, sticky="ew")
-        self.tree.bind("<<TreeviewSelect>>", self._on_select)
-        self.empty_panel = ttk.Frame(mid, padding=20)
-        ttk.Label(self.empty_panel, text="暂无下载任务", style="Section.TLabel").pack(pady=(0, 6))
-        ttk.Label(self.empty_panel, text="在左侧粘贴下载地址，或恢复已有断点任务。",
-                  style="Small.TLabel").pack()
-        self.empty_panel.place(relx=0.5, rely=0.5, anchor="center")
-
-        # 任务控制台：选择、数据与操作处在同一视线内。
-        prog = ttk.Frame(workspace, style="Card.TFrame", padding=(16, 12))
-        prog.grid(row=2, column=0, sticky="ew", pady=(18, 0))
-        prog.columnconfigure(0, weight=1)
+    def _build_file_card(self, top):
+        card = ttk.Frame(top, style="Card.TFrame", padding=12)
+        card.grid(row=0, column=1, sticky="nsew")
+        self.file_card = card
+        head = ttk.Frame(card)
+        head.pack(fill="x")
         self.detail_name_var = tk.StringVar(value="选择一个任务")
-        self.detail_name_label = ttk.Label(prog, textvariable=self.detail_name_var,
-                                           style="Section.TLabel", width=1)
-        self.detail_name_label.grid(row=0, column=0, sticky="ew")
+        self.detail_name_label = ttk.Label(head, textvariable=self.detail_name_var, style="Section.TLabel")
+        self.detail_name_label.pack(side="left", fill="x", expand=True)
+        tail = ttk.Frame(head)
+        tail.pack(side="right")
         self.percent_var = tk.StringVar(value="—")
-        ttk.Label(prog, textvariable=self.percent_var, style="Figure.TLabel").grid(
-            row=0, column=1, rowspan=2, sticky="e", padx=(12, 0))
+        ttk.Label(tail, textvariable=self.percent_var, style="Figure.TLabel").pack(side="left", anchor="s")
+        self.live_var = tk.StringVar(value="未选")
+        ttk.Label(tail, textvariable=self.live_var, style="Small.TLabel").pack(side="left", anchor="s", padx=(8, 0))
         self.info_var = tk.StringVar(value="任务进度与传输状态将在这里显示。")
-        self.detail_info_label = ttk.Label(prog, textvariable=self.info_var,
-                                           style="Small.TLabel")
-        self.detail_info_label.grid(row=1, column=0, sticky="w", pady=(6, 12))
+        self.detail_info_label = ttk.Label(card, textvariable=self.info_var, style="Small.TLabel", justify="left")
+        self.detail_info_label.pack(anchor="w", pady=(6, 8))
         self.progress_var = tk.DoubleVar(value=0)
-        self.progress_bar = ttk.Progressbar(prog, variable=self.progress_var, maximum=1.0)
-        self.progress_bar.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(0, 14), ipady=1)
+        self.progress_canvas = tk.Canvas(card, height=8, highlightthickness=0, bd=0, bg=self._bg)
+        self.progress_canvas.pack(fill="x", pady=(0, 8))
+        self.progress_canvas.bind("<Configure>", lambda e: self._draw_progress(getattr(self, "_progress_state", None)))
         self.segment_heading_var = tk.StringVar(value="分段进度")
-        ttk.Label(prog, textvariable=self.segment_heading_var, style="Small.TLabel").grid(
-            row=3, column=0, columnspan=2, sticky="w", pady=(0, 4))
-        segments = ttk.Frame(prog)
-        segments.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(0, 10))
+        ttk.Label(card, textvariable=self.segment_heading_var, style="Small.TLabel").pack(anchor="w", pady=(0, 4))
+        segments = ttk.Frame(card)
+        segments.pack(fill="x")
         segments.columnconfigure(0, weight=1)
         self.segment_canvas = tk.Canvas(
-            segments, height=48, background=bg, borderwidth=0,
-            highlightthickness=1, highlightbackground=bg,
-            highlightcolor=fg, takefocus=True, yscrollincrement=24)
+            segments, height=72, background=self._bg, borderwidth=0,
+            highlightthickness=0, takefocus=True, yscrollincrement=24)
         self.segment_canvas.grid(row=0, column=0, sticky="ew")
         segment_scroll = Scrollbar(segments, orient="vertical", command=self.segment_canvas.yview)
         segment_scroll.grid(row=0, column=1, sticky="ns")
@@ -413,46 +391,198 @@ class DownloaderApp(tk.Tk):
             self.segment_canvas.bind(key, lambda e, d=direction: self.segment_canvas.yview_scroll(d, "units"))
         self.segment_canvas.bind("<MouseWheel>", lambda e:
                                  self.segment_canvas.yview_scroll(-int(e.delta / 120), "units") or "break")
-        ctl = ttk.Frame(prog)
-        ctl.grid(row=5, column=0, columnspan=2, sticky="ew")
-        self.pause_button = ttk.Button(ctl, text="暂停", command=self._pause)
-        self.resume_button = ttk.Button(ctl, text="继续", command=self._resume)
-        self.cancel_button = ttk.Button(ctl, text="取消", command=self._cancel)
-        self.replace_button = ttk.Button(ctl, text="更换地址", command=self._replace_url)
-        for button in (self.pause_button, self.resume_button, self.cancel_button):
-            button.pack(side="left", padx=(0, 8))
-        self.replace_button.pack(side="right")
+        self.error_canvas = tk.Canvas(card, height=1, highlightthickness=0, bd=0, bg=self._bg)
+        self.error_canvas.bind("<Configure>", lambda e: self._draw_error())
+        card.bind("<Configure>", self._fit_filename)
 
-        log_header = ttk.Frame(workspace)
-        log_header.grid(row=3, column=0, sticky="ew", pady=(10, 0))
-        self.log_button = ttk.Button(log_header, text="+  运行日志", style="Quiet.TButton",
+    def _build_queue(self, content):
+        card = ttk.Frame(content, style="Card.TFrame", padding=(12, 12, 16, 12))
+        card.grid(row=1, column=0, sticky="nsew", pady=(0, 12))
+        card.columnconfigure(0, weight=1)
+        card.rowconfigure(1, weight=1)
+        header = ttk.Frame(card)
+        header.grid(row=0, column=0, sticky="ew", pady=(0, 8))
+        ttk.Label(header, text="下载队列", style="Section.TLabel").pack(side="left")
+        self.queue_var = tk.StringVar(value="0 个任务 / 0 项进行中")
+        ttk.Label(header, textvariable=self.queue_var, style="Small.TLabel").pack(side="left", padx=(12, 0))
+        ttk.Label(header, text="超出并行上限的任务会自动排队。").pack(side="right")
+        self.max_tasks_var = tk.IntVar(value=self.max_concurrent)
+        max_tasks = ttk.Spinbox(header, from_=1, to=16, textvariable=self.max_tasks_var,
+                               width=4, command=self._on_max_tasks_change)
+        max_tasks.pack(side="right", padx=(0, 8))
+        max_tasks.bind("<FocusOut>", lambda e: self._on_max_tasks_change())
+        max_tasks.bind("<Return>", lambda e: self._on_max_tasks_change())
+        ttk.Label(header, text="同时下载").pack(side="right", padx=(0, 8))
+
+        mid = ttk.Frame(card)
+        mid.grid(row=1, column=0, sticky="nsew")
+        mid.columnconfigure(0, weight=1)
+        mid.rowconfigure(0, weight=1)
+        cols = ("name", "state", "size", "speed", "progress")
+        self.tree = ttk.Treeview(mid, columns=cols, show="headings", selectmode="browse")
+        self.tree.heading("name", text="文件名", anchor="w")
+        self.tree.heading("state", text="状态")
+        self.tree.heading("size", text="大小")
+        self.tree.heading("speed", text="速度")
+        self.tree.heading("progress", text="进度")
+        self.tree.column("name", width=270, minwidth=130, anchor="w")
+        for col, width in (("state", 88), ("size", 100), ("speed", 105), ("progress", 80)):
+            self.tree.column(col, width=width, minwidth=width, stretch=False, anchor="center")
+        vsb = Scrollbar(mid, orient="vertical", command=self.tree.yview)
+        hsb = Scrollbar(mid, orient="horizontal", command=self.tree.xview)
+        self.tree.configure(yscrollcommand=self._tree_scrolled(vsb), xscrollcommand=hsb.set)
+        self.tree.grid(row=0, column=0, sticky="nsew")
+        vsb.grid(row=0, column=1, sticky="ns")
+        hsb.grid(row=1, column=0, sticky="ew")
+        self.tree.bind("<<TreeviewSelect>>", self._on_select)
+        self.tree.bind("<Motion>", self._on_tree_motion)
+        self.tree.bind("<Leave>", self._on_tree_leave)
+        self.tree.bind("<FocusIn>", self._sync_row_actions)
+        self.tree.bind("<FocusOut>", self._sync_row_actions)
+        self.tree.tag_configure("current", font=("Microsoft YaHei UI", 10, "bold"))
+        self._select_line = tk.Frame(self.tree, height=1, bg=self._fg, bd=0, highlightthickness=0)
+        self.empty_panel = ttk.Frame(mid)
+        ttk.Label(self.empty_panel, text="暂无下载任务", style="Section.TLabel").pack(pady=(0, 6))
+        ttk.Label(self.empty_panel,
+                  text="在左上方的新建下载里粘贴下载地址，或从标题栏「文件」选择「恢复断点任务」。",
+                  style="Small.TLabel").pack()
+        self.empty_panel.place(relx=0.5, rely=0.5, anchor="center")
+        self._row_actions = tk.Frame(self.tree, bg=self._bg, highlightthickness=0, bd=0)
+        self.pause_button = self._row_button("pause", "暂停此任务", self._pause)
+        self.resume_button = self._row_button("play", "继续此任务", self._resume)
+        self.cancel_button = self._row_button("cancel", "取消此任务", self._cancel)
+        self.replace_button = self._row_button("link", "更换下载地址", self._replace_url)
+        self.folder_button = self._row_button("folder", "打开所在文件夹", self._reveal_task_folder)
+        self.folder_button.pack_forget()
+
+    def _row_button(self, kind, tip, method):
+        button = ttk.Button(self._row_actions, style="Icon.TButton", takefocus=False,
+                            command=lambda m=method: self._invoke_row(m))
+        button.pack(side="left", padx=(0, 16))
+        button._glyph = kind
+        self._tip_bind(button, tip)
+        return button
+
+    def _build_log(self, content):
+        card = ttk.Frame(content, style="Card.TFrame", padding=(12, 4, 12, 4))
+        card.grid(row=2, column=0, sticky="ew")
+        card.columnconfigure(0, weight=1)
+        header = ttk.Frame(card)
+        header.grid(row=0, column=0, sticky="w", pady=(0, 4))
+        self.log_button = ttk.Button(header, text="−  收起日志", style="Quiet.TButton",
                                      command=self._toggle_log)
         self.log_button.pack(side="left")
-        ttk.Button(log_header, text="清空日志", style="Quiet.TButton",
-                   command=self._clear_log).pack(side="right")
-        self.log_panel = ttk.Frame(workspace, style="Card.TFrame", padding=6)
+        ttk.Button(header, text="清空日志", style="Quiet.TButton",
+                   command=self._clear_log).pack(side="left", padx=(8, 0))
+        self.copy_button = ttk.Button(header, text="复制报错", style="Dim.TButton",
+                                     command=self._copy_error)
+        self.copy_button.pack(side="left", padx=(8, 0))
+        self.log_panel = ttk.Frame(card)
+        self.log_panel.grid(row=1, column=0, sticky="ew", pady=(0, 4))
         self.log_text = tk.Text(self.log_panel, height=4, state="disabled", wrap="word",
-                                font=FONTS["small"], background=bg,
-                                foreground=fg, borderwidth=0,
-                                padx=12, pady=10, highlightthickness=1,
-                                highlightbackground=bg,
-                                highlightcolor=fg, takefocus=True,
-                                selectbackground=fg, selectforeground=bg)
+                                font=FONTS["small"], background=self._bg, foreground=self._fg,
+                                borderwidth=0, padx=8, pady=6, highlightthickness=1,
+                                highlightbackground=self._fg, highlightcolor=self._fg,
+                                takefocus=True, selectbackground=self._fg, selectforeground=self._bg)
         log_vsb = Scrollbar(self.log_panel, orient="vertical", command=self.log_text.yview)
         self.log_text.configure(yscrollcommand=log_vsb.set)
         self.log_text.pack(side="left", fill="both", expand=True)
         log_vsb.pack(side="right", fill="y")
-        footer = ttk.Frame(self, padding=(24, 8))
-        footer.grid(row=2, column=0, sticky="ew")
-        ttk.Label(footer, text="超出并行上限的任务会自动排队。",
-                  style="Small.TLabel").pack(side="left")
+
+    def _build_menus(self):
+        self.file_menu = self._menu_shell(280)
+        inner = self.file_menu._inner
+        ttk.Button(inner, text="恢复断点任务", command=self._import_from_menu).pack(anchor="w", fill="x")
+        self.advanced_button = ttk.Button(inner, text="+  代理与自动续链", command=self._toggle_advanced)
+        self.advanced_button.pack(anchor="w", fill="x", pady=(4, 0))
+        self.advanced_panel = ttk.Frame(inner)
+        ttk.Label(self.advanced_panel, text="代理（可选）").pack(anchor="w", pady=(8, 0))
+        self.proxy_var = tk.StringVar(value=str(self._cfg.get("proxy", "")))
+        ttk.Entry(self.advanced_panel, textvariable=self.proxy_var).pack(fill="x", pady=(4, 2))
+        self.proxy_hint_var = tk.StringVar(value="")
+        ttk.Label(self.advanced_panel, textvariable=self.proxy_hint_var, wraplength=250,
+                  style="Small.TLabel").pack(anchor="w")
+        self.proxy_var.trace_add("write", self._on_proxy_change)
+        ttk.Label(self.advanced_panel, text="续链命令（可选）").pack(anchor="w", pady=(8, 0))
+        self.refresh_cmd_var = tk.StringVar(value=str(self._cfg.get("refresh_cmd", "")))
+        self._refresh_command = self.refresh_cmd_var.get()
+        self.refresh_cmd_var.trace_add("write", lambda *_: setattr(
+            self, "_refresh_command", self.refresh_cmd_var.get().strip()))
+        ttk.Entry(self.advanced_panel, textvariable=self.refresh_cmd_var).pack(fill="x", pady=(4, 2))
+        self._text_link(self.advanced_panel, "续链说明", self._show_refresh_help).pack(anchor="w", pady=(2, 0))
+
+        self.edit_menu = self._menu_shell(160)
+        ttk.Frame(self.edit_menu._inner, height=8).pack()
+
+        self.view_menu = self._menu_shell(320)
+        view = self.view_menu._inner
+        self.theme_label = tk.StringVar(value=self._theme_button_text())
+        ttk.Button(view, textvariable=self.theme_label, command=self._toggle_theme).pack(anchor="w", fill="x")
+        self.bridge_var = tk.BooleanVar(value=bool(self._cfg.get("browser_bridge", True)))
+        ttk.Checkbutton(view, text="浏览器增强", variable=self.bridge_var,
+                        command=self._on_bridge_toggle).pack(anchor="w", pady=(8, 0))
+        self.bridge_status_var = tk.StringVar(value="未启动")
+        self._status_row(view, self.bridge_status_var)
+        self._text_link(view, "安装说明", self._show_bridge_help).pack(anchor="w", padx=(22, 0), pady=(2, 0))
+        self.tls_var = tk.BooleanVar(value=bool(self._cfg.get("tls_impersonate", False)))
+        ttk.Checkbutton(view, text="TLS 指纹伪装", variable=self.tls_var,
+                        command=self._on_tls_toggle).pack(anchor="w", pady=(8, 0))
+        self.tls_status_var = tk.StringVar(value="")
+        self._status_row(view, self.tls_status_var)
+        self.bridge_status_var.trace_add("write", lambda *_: self._sync_dots())
+        self.tls_status_var.trace_add("write", lambda *_: self._sync_dots())
+
+        self.help_menu = self._menu_shell(320)
         if getattr(sys, "frozen", False):
             self.update_status = tk.StringVar(value="%s · 自动更新已开启" % VERSION)
-            ttk.Label(footer, textvariable=self.update_status, style="Small.TLabel").pack(side="left", padx=12)
-            ttk.Button(footer, text="检查更新", command=self._check_updates).pack(side="left", padx=4)
-            ttk.Button(footer, text="更新凭据", command=self._set_update_token).pack(side="left", padx=4)
-        self._update_progress(time.time())
-        self.after_idle(self.url_entry.focus_set)
+            ttk.Label(self.help_menu._inner, textvariable=self.update_status,
+                      style="Small.TLabel", wraplength=290).pack(anchor="w")
+            ttk.Button(self.help_menu._inner, text="检查更新",
+                       command=self._check_updates).pack(anchor="w", fill="x", pady=(8, 0))
+            ttk.Button(self.help_menu._inner, text="更新凭据",
+                       command=self._set_update_token).pack(anchor="w", fill="x", pady=(4, 0))
+        else:
+            ttk.Frame(self.help_menu._inner, height=8).pack()
+        self._menus = {"文件": self.file_menu, "编辑": self.edit_menu,
+                       "视图": self.view_menu, "帮助": self.help_menu}
+
+    def _menu_shell(self, width):
+        menu = tk.Toplevel(self)
+        menu.overrideredirect(True)
+        menu.withdraw()
+        shell = tk.Frame(menu, bg=self._fg, highlightthickness=0, bd=0)
+        shell.pack(fill="both", expand=True)
+        inner = ttk.Frame(shell, padding=8)
+        inner.pack(fill="both", expand=True, padx=1, pady=1)
+        menu._shell = shell
+        menu._inner = inner
+        menu._width = width
+        return menu
+
+    def _status_row(self, parent, variable):
+        row = ttk.Frame(parent)
+        row.pack(anchor="w", fill="x", padx=(16, 0))
+        dot = tk.Canvas(row, width=6, height=6, highlightthickness=0, bd=0, bg=self._bg)
+        dot.pack(side="left", padx=(0, 6), pady=6)
+        ttk.Label(row, textvariable=variable, style="Small.TLabel", wraplength=260,
+                  justify="left").pack(side="left", fill="x")
+        self._status_dots.append((dot, variable))
+
+    def _text_link(self, parent, text, command):
+        label = ttk.Label(parent, text=text, cursor="hand2")
+        label.bind("<Button-1>", lambda e, fn=command: self._run_link(fn))
+        label.bind("<Enter>", lambda e, w=label: w.configure(
+            font=(FONTS["body"][0], FONTS["body"][1], "underline")))
+        label.bind("<Leave>", lambda e, w=label: w.configure(font=FONTS["body"]))
+        return label
+
+    def _run_link(self, command):
+        self._close_menu()
+        command()
+
+    def _tip_bind(self, widget, text):
+        widget.bind("<Enter>", lambda e, w=widget, tip=text: self._show_tip(w, tip))
+        widget.bind("<Leave>", lambda e: self._hide_tip())
 
     def _theme_button_text(self):
         other = "light" if self.theme_mode == "dark" else "dark"
@@ -461,12 +591,9 @@ class DownloaderApp(tk.Tk):
     def _toggle_theme(self):
         self.theme_mode = "light" if self.theme_mode == "dark" else "dark"
         apply_theme(self, self.theme_mode)
-        bg, fg = PALETTES[self.theme_mode]
         self.theme_label.set(self._theme_button_text())
-        self.settings_canvas.configure(background=bg)
-        self.segment_canvas.configure(background=bg, highlightbackground=bg, highlightcolor=fg)
-        self.log_text.configure(background=bg, foreground=fg, highlightbackground=bg,
-                                highlightcolor=fg, selectbackground=fg, selectforeground=bg)
+        self._recolor()
+        self._segment_snapshot = None
         self._update_segments(self._selected_task())
         persisted = load_config()
         persisted["theme"] = self.theme_mode
@@ -554,59 +681,547 @@ class DownloaderApp(tk.Tk):
         if self.advanced_panel.winfo_manager():
             self.advanced_panel.pack_forget()
             self.advanced_button.configure(text="+  代理与自动续链")
-            self.settings_canvas.yview_moveto(0)
         else:
-            self.advanced_panel.pack(fill="x")
+            self.advanced_panel.pack(fill="x", pady=(4, 0))
             self.advanced_button.configure(text="−  收起高级设置")
-            self.update_idletasks()
-            self.settings_canvas.yview_moveto(1)
-
-    def _resize_settings(self, event):
-        if event.width != self._settings_width:
-            self._settings_width = event.width
-            self.settings_canvas.itemconfigure(self._settings_window, width=event.width)
-
-    def _update_settings_region(self, _event):
-        region = self.settings_canvas.bbox("all")
-        if region != self._settings_region:
-            self._settings_region = region
-            self.settings_canvas.configure(scrollregion=region)
+        if self._open_menu == "文件":
+            self._place_menu(self.file_menu, self._menu_buttons["文件"])
 
     def _toggle_log(self):
-        if self.log_panel.winfo_manager():
+        if self.log_panel.winfo_ismapped():
             self.log_panel.grid_remove()
             self.log_button.configure(text="+  运行日志")
         else:
-            self.log_panel.grid(row=4, column=0, sticky="ew", pady=(4, 0))
+            self.log_panel.grid(row=1, column=0, sticky="ew", pady=(0, 4))
             self.log_button.configure(text="−  收起日志")
 
-    def _scroll_settings(self, event):
-        widget = event.widget
-        while widget is not None:
-            if widget == self.settings_canvas:
-                self.settings_canvas.yview_scroll(-int(event.delta / 120), "units")
-                return "break"
-            widget = getattr(widget, "master", None)
+    def _reflow_path(self, _event=None):
+        width = self.new_card.winfo_width()
+        if width < 2:
+            return
+        need = 220 + self._open_dir_button.winfo_reqwidth() + self._rate_group.winfo_reqwidth() + 48
+        wrap = width < need
+        if wrap == self._rate_wrapped:
+            return
+        self._rate_wrapped = wrap
+        self._rate_group.pack_forget()
+        if wrap:
+            self._rate_group.pack(in_=self.new_card, anchor="w", pady=(8, 0))
+        else:
+            self._rate_group.pack(in_=self._path_row, side="left", padx=(8, 0))
 
-    def _reveal_setting(self, event):
-        if event.widget != self.focus_get():
+    def _toggle_menu(self, name, anchor):
+        if self._open_menu == name:
+            self._close_menu()
+            return
+        self._close_menu()
+        menu = self._menus[name]
+        self._open_menu = name
+        menu.deiconify()
+        self._place_menu(menu, anchor)
+        menu.lift()
+
+    def _place_menu(self, menu, anchor):
+        menu.update_idletasks()
+        x = anchor.winfo_rootx()
+        y = anchor.winfo_rooty() + anchor.winfo_height()
+        menu.geometry("%dx%d+%d+%d" % (menu._width, menu.winfo_reqheight(), x, y))
+
+    def _close_menu(self):
+        if self._open_menu is None:
+            return
+        self._menus[self._open_menu].withdraw()
+        self._open_menu = None
+        self._hide_tip()
+
+    def _maybe_close_menu(self, event):
+        if self._open_menu is None:
             return
         widget = event.widget
+        if widget in self._menu_buttons.values():
+            return
+        top = widget.winfo_toplevel()
+        if top == self._menus.get(self._open_menu):
+            return
+        self._close_menu()
+
+    def _on_escape(self, _event):
+        if self._open_menu is not None:
+            self._close_menu()
+            return "break"
+
+    def _import_from_menu(self):
+        self._close_menu()
+        self._import_resume_meta()
+
+    def _begin_drag(self, event):
+        self._drag_origin = (event.x_root, event.y_root, self.winfo_x(), self.winfo_y())
+
+    def _drag_window(self, event):
+        origin = getattr(self, "_drag_origin", None)
+        if not origin:
+            return
+        x0, y0, wx, wy = origin
+        self.geometry("+%d+%d" % (wx + event.x_root - x0, wy + event.y_root - y0))
+
+    def _toggle_zoom(self):
+        zoomed = self._is_zoomed()
+        if zoomed:
+            try:
+                self.state("normal")
+            except tk.TclError:
+                pass
+            try:
+                self.attributes("-zoomed", False)
+            except tk.TclError:
+                pass
+        else:
+            try:
+                self.state("zoomed")
+            except tk.TclError:
+                try:
+                    self.attributes("-zoomed", True)
+                except tk.TclError:
+                    pass
+        self._rebuild_glyphs()
+
+    def _is_zoomed(self):
+        try:
+            if str(self.state()) == "zoomed":
+                return True
+        except tk.TclError:
+            pass
+        try:
+            return bool(self.attributes("-zoomed"))
+        except tk.TclError:
+            return False
+
+    def _use_client_caption(self):
+        """Drop the native caption on Windows so this row is the only title bar."""
+        try:
+            import ctypes
+            hwnd = ctypes.windll.user32.GetParent(self.winfo_id())
+            style = ctypes.windll.user32.GetWindowLongW(hwnd, -16)
+            style &= ~0x00C00000
+            ctypes.windll.user32.SetWindowLongW(hwnd, -16, style)
+            ctypes.windll.user32.SetWindowPos(hwnd, 0, 0, 0, 0, 0, 0x0027)
+        except Exception:
+            pass
+
+    def _tree_scrolled(self, scrollbar):
+        def scrolled(*args):
+            scrollbar.set(*args)
+            self._place_select_line()
+            self._place_row_actions()
+        return scrolled
+
+    def _on_tree_motion(self, event):
+        row = self.tree.identify_row(event.y)
+        if row != self._hover_item:
+            self._hover_item = row or None
+            self._sync_row_actions()
+
+    def _on_tree_leave(self, _event):
+        x, y = self.winfo_pointerxy()
+        widget = self.winfo_containing(x, y)
         while widget is not None:
-            if widget == self.settings_canvas:
-                canvas = self.settings_canvas
-                if not canvas.winfo_ismapped() or canvas.winfo_height() < 100:
-                    return
-                top = canvas.canvasy(0)
-                y = top + event.widget.winfo_rooty() - canvas.winfo_rooty()
-                bottom = y + event.widget.winfo_height()
-                total = max(1, canvas.bbox("all")[3])
-                if y < top:
-                    canvas.yview_moveto(y / total)
-                elif bottom > top + canvas.winfo_height():
-                    canvas.yview_moveto((bottom - canvas.winfo_height()) / total)
+            if widget == self._row_actions:
                 return
             widget = getattr(widget, "master", None)
+        self._hover_item = None
+        self._sync_row_actions()
+
+    def _sync_row_actions(self, _event=None):
+        item = self._hover_item
+        if item is None and self.focus_get() == self.tree:
+            item = self.tree.focus()
+        if not item:
+            self._row_actions.place_forget()
+            self._hide_tip()
+            self._apply_action_states(self._selected_task())
+            self._place_select_line()
+            return
+        self._apply_action_states(self._task_for_row(item))
+        self._place_row_actions(item)
+        self._place_select_line()
+
+    def _place_row_actions(self, item=None):
+        item = item or self._hover_item
+        if item is None and self.focus_get() == self.tree:
+            item = self.tree.focus()
+        if not item or not self._row_actions.winfo_manager() and self._hover_item is None and self.focus_get() != self.tree:
+            return
+        box = self.tree.bbox(item) if item else None
+        if not box:
+            self._row_actions.place_forget()
+            return
+        self._row_actions.update_idletasks()
+        width = self._row_actions.winfo_reqwidth()
+        height = self._row_actions.winfo_reqheight()
+        self._row_actions.place(x=max(0, box[0] + box[2] - width - 4),
+                               y=box[1] + max(0, (box[3] - height) // 2))
+
+    def _task_for_row(self, item):
+        for task in self.tasks:
+            if self.task_rows.get(id(task)) == item:
+                return task
+        return None
+
+    def _invoke_row(self, method):
+        item = self._hover_item or self.selected
+        if item and item != self.selected:
+            self.tree.selection_set(item)
+        method()
+
+    def _apply_action_states(self, task):
+        state = task.state if task else None
+        rules = (
+            (self.pause_button, state in ("queued", "running", "probing"), "pause"),
+            (self.resume_button, state in ("paused", "queued", "error", "expired")
+             or (isinstance(task, VideoDownloader) and state == "cancelled"), "play"),
+            (self.cancel_button, state in ("queued", "running", "paused", "probing", "error", "expired"), "cancel"),
+            (self.replace_button, isinstance(task, DownloadTask) and state not in ("running", "probing", "merging"), "link"),
+        )
+        for button, enabled, kind in rules:
+            button.state(["!disabled"] if enabled else ["disabled"])
+            images = self._glyphs.get(kind)
+            if images:
+                button.configure(image=images[0 if enabled else 1])
+        if task is not None and state == "done":
+            self.folder_button.pack(side="left", padx=(0, 16))
+            image = self._glyphs.get("folder")
+            if image:
+                self.folder_button.configure(image=image[0])
+            self.folder_button.state(["!disabled"])
+        else:
+            self.folder_button.pack_forget()
+
+    def _reveal_task_folder(self):
+        task = self._selected_task()
+        folder = getattr(task, "output_dir", "") if task else ""
+        if folder and os.path.isdir(folder):
+            self._open_path(folder)
+
+    def _open_path(self, path):
+        try:
+            if os.name == "nt":
+                os.startfile(path)  # noqa: on Windows this is the shell open
+            elif sys.platform == "darwin":
+                subprocess.Popen(["open", path])
+            else:
+                subprocess.Popen(["xdg-open", path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError:
+            pass
+
+    def _mark_current_row(self):
+        previous = getattr(self, "_tagged_row", None)
+        if previous and previous != self.selected:
+            try:
+                self.tree.item(previous, tags=())
+            except tk.TclError:
+                pass
+        self._tagged_row = self.selected
+        if self.selected:
+            try:
+                self.tree.item(self.selected, tags=("current",))
+            except tk.TclError:
+                pass
+        self._place_select_line()
+
+    def _place_select_line(self):
+        line = getattr(self, "_select_line", None)
+        if line is None:
+            return
+        if not self.selected:
+            line.place_forget()
+            return
+        box = self.tree.bbox(self.selected)
+        if not box:
+            line.place_forget()
+            return
+        line.configure(bg=self._fg)
+        line.place(x=0, y=box[1] + box[3] - 1, width=box[2], height=1)
+
+    def _fit_filename(self, _event=None):
+        text = getattr(self, "_full_name", "") or ""
+        width = self.file_card.winfo_width() - 160
+        shown = text
+        if width > 40 and text:
+            font = tkfont.Font(font=FONTS["section"])
+            if font.measure(shown) > width:
+                while shown and font.measure(shown + "…") > width:
+                    shown = shown[:-1]
+                shown += "…"
+        if self.detail_name_var.get() != shown:
+            self.detail_name_var.set(shown)
+
+    def _draw_progress(self, state=None):
+        canvas = self.progress_canvas
+        width = max(canvas.winfo_width(), 2)
+        height = 8
+        canvas.delete("all")
+        canvas.configure(bg=self._bg, height=height)
+        dashed = state in ("error", "expired")
+        self._pill(canvas, 1, 1, width - 1, height - 1, self._bg, self._fg, (3, 2) if dashed else None)
+        try:
+            frac = max(0.0, min(1.0, float(self.progress_var.get())))
+        except (TypeError, ValueError, tk.TclError):
+            frac = 0
+        if frac > 0:
+            fill = max(height, (width - 2) * frac)
+            self._pill(canvas, 1, 1, min(width - 1, 1 + fill), height - 1, self._fg, self._fg, None)
+
+    def _pill(self, canvas, x0, y0, x1, y1, fill, outline, dash):
+        radius = max(1, (y1 - y0) / 2)
+        if x1 - x0 <= radius * 2:
+            canvas.create_oval(x0, y0, max(x0 + 1, x1), y1, fill=fill, outline=outline, dash=dash)
+            return
+        canvas.create_oval(x0, y0, x0 + 2 * radius, y1, fill=fill, outline=outline, dash=dash)
+        canvas.create_rectangle(x0 + radius, y0, x1 - radius, y1, fill=fill, outline="")
+        canvas.create_line(x0 + radius, y0, x1 - radius, y0, fill=outline, dash=dash)
+        canvas.create_line(x0 + radius, y1, x1 - radius, y1, fill=outline, dash=dash)
+        canvas.create_oval(x1 - 2 * radius, y0, x1, y1, fill=fill, outline=outline, dash=dash)
+
+    def _show_task_error(self, text, state):
+        self._error_text = text or ""
+        self._error_state = state
+        if not self._error_text:
+            if self.error_canvas.winfo_manager():
+                self.error_canvas.pack_forget()
+            return
+        if not self.error_canvas.winfo_manager():
+            self.error_canvas.pack(fill="x", pady=(8, 0))
+        self._draw_error()
+
+    def _draw_error(self):
+        text = getattr(self, "_error_text", "")
+        if not text or not self.error_canvas.winfo_manager():
+            return
+        canvas = self.error_canvas
+        width = max(canvas.winfo_width(), 40)
+        canvas.delete("all")
+        canvas.configure(bg=self._bg)
+        x = 20 if self._error_state == "expired" else 8
+        if self._error_state == "expired":
+            canvas.create_oval(8, 10, 14, 16, outline=self._fg)
+        item = canvas.create_text(x, 8, text=text, anchor="nw", fill=self._fg, font=FONTS["small"],
+                                  width=max(20, width - x - 8))
+        box = canvas.bbox(item)
+        if not box:
+            return
+        bottom = box[3] + 8
+        if self._error_state == "error":
+            canvas.create_line(x, box[3] + 2, box[2], box[3] + 2, fill=self._fg, dash=(2, 2))
+            bottom += 4
+        canvas.configure(height=bottom + 4)
+        canvas.create_rectangle(1, 1, width - 2, bottom + 2, outline=self._fg, dash=(3, 2))
+
+    def _rebuild_glyphs(self):
+        dim = self._mix(self._fg, self._bg, 0.45)
+        kinds = ("back", "forward", "min", "max", "restore", "close", "pause", "play",
+                 "cancel", "link", "folder", "file")
+        for kind in kinds:
+            self._glyphs[kind] = (
+                self._glyph_image(kind, self._fg, False),
+                self._glyph_image(kind, self._fg, True),
+            )
+        self._glyphs["back-dim"] = self._glyph_image("back", dim, True)
+        self._glyphs["forward-dim"] = self._glyph_image("forward", dim, True)
+        zoomed = self._is_zoomed()
+        for canvas, kind in ((self._back, "back-dim"), (self._forward, "forward-dim"),
+                             (self._min_glyph, "min"), (self._close_glyph, "close"),
+                             (self._zoom_glyph, "restore" if zoomed else "max")):
+            self._paint_canvas_glyph(canvas, kind, dim if kind.endswith("-dim") else self._fg, kind.endswith("-dim"))
+        file_image = self._glyphs["file"][0]
+        self._dir_icon.configure(image=file_image)
+        self._dir_icon._image = file_image
+        self._apply_action_states(self._task_for_row(self._hover_item) if self._hover_item else self._selected_task())
+        for frame in (self.titlebar, self._title_left, self._title_right):
+            frame.configure(bg=self._bg)
+        for canvas in self._glyph_holders:
+            canvas.configure(bg=self._bg)
+        self._row_actions.configure(bg=self._bg)
+        if getattr(self, "_tip", None) is not None:
+            self._tip.configure(bg=self._fg)
+            self._tip_label.configure(bg=self._bg, fg=self._fg)
+        for menu in getattr(self, "_menus", {}).values():
+            menu._shell.configure(bg=self._fg)
+        self._sync_dots()
+
+    def _paint_canvas_glyph(self, canvas, kind, color, dashed):
+        image = self._glyphs.get(kind)
+        if isinstance(image, tuple):
+            image = image[1 if dashed else 0]
+        canvas.delete("all")
+        canvas.create_image(8, 8, image=image)
+        canvas._image = image
+        canvas.configure(bg=self._bg)
+
+    def _glyph_image(self, kind, color, dashed):
+        pixels = [[self._bg for _ in range(16)] for _ in range(16)]
+
+        def dot(x, y):
+            if 0 <= int(x) < 16 and 0 <= int(y) < 16 and not (dashed and (int(x) + int(y)) % 2):
+                pixels[int(y)][int(x)] = color
+
+        if kind in ("back", "forward"):
+            for i in range(6):
+                x = (10 - i) if kind == "back" else (5 + i)
+                dot(x, 3 + i)
+                dot(x, 13 - i)
+                dot(x + (1 if kind == "back" else -1), 3 + i)
+                dot(x + (1 if kind == "back" else -1), 13 - i)
+        elif kind == "pause":
+            for y in range(3, 13):
+                dot(4, y)
+                dot(5, y)
+                dot(10, y)
+                dot(11, y)
+        elif kind == "play":
+            for y in range(3, 13):
+                reach = y - 3 if y <= 7 else 12 - y
+                for x in range(5, 6 + reach):
+                    dot(x, y)
+        elif kind in ("cancel", "close"):
+            for i in range(9):
+                dot(3 + i, 3 + i)
+                dot(3 + i, 4 + i)
+                dot(12 - i, 3 + i)
+                dot(11 - i, 3 + i)
+        elif kind == "min":
+            for x in range(3, 13):
+                dot(x, 11)
+                dot(x, 12)
+        elif kind == "max":
+            for x in range(3, 13):
+                dot(x, 3)
+                dot(x, 12)
+            for y in range(3, 13):
+                dot(3, y)
+                dot(12, y)
+        elif kind == "restore":
+            for x in range(5, 13):
+                dot(x, 3)
+                dot(x, 9)
+            for y in range(3, 10):
+                dot(5, y)
+                dot(12, y)
+            for x in range(3, 10):
+                dot(x, 6)
+                dot(x, 12)
+            for y in range(6, 13):
+                dot(3, y)
+                dot(9, y)
+        elif kind == "link":
+            for cx, cy in ((5, 8), (10, 8)):
+                for y in range(16):
+                    for x in range(16):
+                        dist = (x - cx) ** 2 + (y - cy) ** 2
+                        if 5 <= dist <= 10:
+                            dot(x, y)
+        elif kind == "folder":
+            for x in range(2, 14):
+                dot(x, 6)
+                dot(x, 13)
+            for y in range(6, 14):
+                dot(2, y)
+                dot(13, y)
+            for x in range(2, 8):
+                dot(x, 4)
+            dot(7, 5)
+            dot(8, 5)
+        elif kind == "file":
+            for x in range(4, 12):
+                dot(x, 2)
+                dot(x, 13)
+            for y in range(2, 14):
+                dot(4, y)
+                dot(11, y)
+            dot(12, 3)
+            dot(12, 4)
+            dot(10, 4)
+            dot(11, 4)
+        image = tk.PhotoImage(master=self, width=16, height=16)
+        image.put(" ".join("{" + " ".join(row) + "}" for row in pixels))
+        return image
+
+    def _mix(self, foreground, background, amount):
+        def channel(index):
+            return round(int(foreground[index:index + 2], 16) * amount
+                         + int(background[index:index + 2], 16) * (1 - amount))
+        return "#%02x%02x%02x" % (channel(1), channel(3), channel(5))
+
+    def _sync_dots(self):
+        for canvas, variable in self._status_dots:
+            canvas.configure(bg=self._bg)
+            canvas.delete("all")
+            text = variable.get()
+            if text.startswith("已开启") or text.startswith("已启用"):
+                canvas.create_oval(0, 0, 6, 6, fill=self._fg, outline=self._fg)
+
+    def _show_tip(self, widget, text):
+        if getattr(self, "_tip", None) is None:
+            tip = tk.Toplevel(self)
+            tip.overrideredirect(True)
+            tip.withdraw()
+            label = tk.Label(tip, font=FONTS["small"], padx=8, pady=4, bd=0)
+            label.pack(padx=1, pady=1)
+            self._tip = tip
+            self._tip_label = label
+        self._tip.configure(bg=self._fg)
+        self._tip_label.configure(text=text, bg=self._bg, fg=self._fg)
+        self._tip.update_idletasks()
+        x = widget.winfo_rootx() + widget.winfo_width() // 2 - self._tip.winfo_reqwidth() // 2
+        y = widget.winfo_rooty() - self._tip.winfo_reqheight() - 6
+        self._tip.geometry("+%d+%d" % (max(0, x), max(0, y)))
+        self._tip.deiconify()
+        self._tip.lift()
+
+    def _hide_tip(self):
+        tip = getattr(self, "_tip", None)
+        if tip is not None:
+            tip.withdraw()
+
+    def _recolor(self):
+        self._bg, self._fg = PALETTES[self.theme_mode]
+        self.segment_canvas.configure(background=self._bg)
+        self.log_text.configure(background=self._bg, foreground=self._fg, highlightbackground=self._fg,
+                                highlightcolor=self._fg, selectbackground=self._fg, selectforeground=self._bg)
+        self._rebuild_glyphs()
+        task = self._selected_task()
+        self._draw_progress(task.state if task else None)
+        self._draw_error()
+        self._place_select_line()
+        self._refresh_copy_button()
+
+    def _refresh_copy_button(self):
+        if self._last_error_line:
+            self.copy_button.configure(style="TButton")
+            self.copy_button.state(["!disabled"])
+        else:
+            self.copy_button.configure(style="Dim.TButton")
+            self.copy_button.state(["disabled"])
+
+    def _remember_error(self, msg):
+        known = [task.error for task in self.tasks if getattr(task, "error", None)]
+        hit = None
+        for line in str(msg).splitlines():
+            if "失败" in line or "异常" in line or any(err and err in line for err in known):
+                hit = line
+        if hit:
+            # 日志正文保持原有写法；剪贴板带上时间，方便对上「时间和原文」。
+            if len(hit) >= 8 and hit[2] == ":" and hit[5] == ":":
+                self._last_error_line = hit
+            else:
+                self._last_error_line = "%s  %s" % (time.strftime("%H:%M:%S"), hit)
+            self._refresh_copy_button()
+
+    def _copy_error(self):
+        if not self._last_error_line:
+            return
+        self.clipboard_clear()
+        self.clipboard_append(self._last_error_line)
+        self.update_idletasks()
 
     # -------------------- 事件处理 --------------------
 
@@ -652,12 +1267,14 @@ class DownloaderApp(tk.Tk):
     def _open_dir(self):
         d = self.dir_var.get()
         if d and os.path.isdir(d):
-            os.startfile(d)  # noqa
+            self._open_path(d)
 
     def _on_select(self, _evt):
         sel = self.tree.selection()
         self.selected = sel[0] if sel else None
+        self._mark_current_row()
         self._update_progress(time.time())
+        self._sync_row_actions()
 
     def _add_task(self):
         url = self.url_var.get().strip()
@@ -737,7 +1354,7 @@ class DownloaderApp(tk.Tk):
         self.task_rows[id(task)] = item
         self.task_options[id(task)] = {"kind": kind, "rate": rate, "proxy": proxy}
         self.empty_panel.place_forget()
-        self.queue_var.set("%d 个任务" % len(self.tasks))
+        self.queue_var.set("%d 个任务 / %d 项进行中" % (len(self.tasks), self._running_count()))
         if not self.tree.selection():
             self.tree.selection_set(item)
             self.tree.focus(item)
@@ -895,7 +1512,7 @@ class DownloaderApp(tk.Tk):
         if t.state == "queued":
             if self._running_count() >= self.max_concurrent:
                 messagebox.showinfo("已达上限",
-                                    "并行任务已达上限（%d）；可调大「最大同时任务数」或等待。"
+                                    "并行任务已达上限（%d）；可调大下载队列标题右侧的「同时下载」或等待。"
                                     % self.max_concurrent)
                 return
             t.state = "idle"
@@ -943,6 +1560,8 @@ class DownloaderApp(tk.Tk):
         self.log_text.configure(state="normal")
         self.log_text.delete("1.0", "end")
         self.log_text.configure(state="disabled")
+        self._last_error_line = None
+        self._refresh_copy_button()
 
     def _enqueue_log(self, msg):
         self.log_queue.put(("log", redact_log(msg)))
@@ -1450,7 +2069,7 @@ class DownloaderApp(tk.Tk):
             "任务「%s」的下载源已过期：\n%s\n\n"
             "已下载的内容不会丢失。\n"
             "粘贴新的下载地址后将自动从断点继续：\n"
-            "（点“取消”可稍后通过“更换下载地址...”手动处理）"
+            "点“取消”可稍后把指针移到该行，点“更换地址”手动处理"
             % (label, task.error or ""),
             parent=self).result
         if url:
@@ -1501,7 +2120,7 @@ class DownloaderApp(tk.Tk):
                 continue
             st = task.get_stats()
             name = st["filename"] or os.path.basename(st["url"] or task.url)
-            state_cn = STATE_CN.get(st["state"], st["state"])
+            state_cn = state_label(st["state"])
             size = human_size(st["total"]) if st["total"] else human_size(st["downloaded"])
             speed = human_size(st["speed"]) + "/s" if st["speed"] else "-"
             pct = "%.1f%%" % (st["progress"] * 100) if st["total"] else "-"
@@ -1537,21 +2156,29 @@ class DownloaderApp(tk.Tk):
                    human_size(st["total"]) if st["total"] else "未知",
                    human_size(st["speed"]), human_eta(st["eta"])),
             )
-        snapshot = (self.selected, state, detail)
+        if t is None:
+            live = "未选"
+        elif state in ("idle", "probing", "running", "merging"):
+            live = "在途"
+        else:
+            live = STATE_CN.get(state, "")
+        err = ""
+        if t is not None and state in ("error", "expired") and getattr(t, "error", None):
+            err = str(t.error)
+        snapshot = (self.selected, state, detail, live, err)
         if snapshot == self._detail_snapshot:
             return
         self._detail_snapshot = snapshot
-        for variable, value in zip((self.progress_var, self.detail_name_var,
-                                    self.percent_var, self.info_var), detail):
-            variable.set(value)
-        for button, enabled in (
-            (self.pause_button, state in ("queued", "running", "probing")),
-            (self.resume_button, state in ("paused", "queued", "error", "expired")
-             or (isinstance(t, VideoDownloader) and state == "cancelled")),
-            (self.cancel_button, state in ("queued", "running", "paused", "probing", "error", "expired")),
-            (self.replace_button, isinstance(t, DownloadTask) and state not in ("running", "probing", "merging")),
-        ):
-            button.state(["!disabled"] if enabled else ["disabled"])
+        self.progress_var.set(detail[0])
+        self._full_name = detail[1]
+        self._fit_filename()
+        self.percent_var.set(detail[2])
+        self.info_var.set(detail[3])
+        self.live_var.set(live)
+        self._progress_state = state
+        self._draw_progress(state)
+        self._show_task_error(err, state)
+        self._apply_action_states(self._task_for_row(self._hover_item) if self._hover_item else t)
 
     def _update_segments(self, task):
         getter = getattr(task, "get_segments", None)
@@ -1617,6 +2244,7 @@ class DownloaderApp(tk.Tk):
         self.log_text.insert("end", msg + "\n")
         self.log_text.see("end")
         self.log_text.configure(state="disabled")
+        self._remember_error(msg)
 
     def _save_settings(self):
         """保存界面设置（目录/线程/限速/代理/并行上限），下次启动自动恢复。"""
