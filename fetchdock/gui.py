@@ -34,7 +34,8 @@ from .hls_downloader import HlsDownloader
 from .dash_downloader import DashDownloader
 from .video_downloader import VideoDownloader, is_video_url
 from .native_chrome import caption_row_height, paint as paint_native_chrome, set_caption_metrics
-from .ui_theme import FONTS, PALETTES, THEME_LABELS, Scrollbar, TextPrompt, apply_theme
+from .caption_menu import CaptionMenu, menu_plate_rows
+from .ui_theme import FONTS, PALETTES, THEME_LABELS, Scrollbar, TextPrompt, _titlebar, apply_theme
 from .transfer import normalize_item, redact_log
 from .app_version import VERSION
 from .paths import APP_ROOT
@@ -505,21 +506,35 @@ class DownloaderApp(tk.Tk):
                     activeborderwidth=0, font=FONTS["body"])
 
     def _popup_menu(self):
-        return tk.Menu(self, **self._menu_kwargs())
+        # Not tk.Menu: on Windows that popup is square and ignores these colors.
+        return CaptionMenu(self, **self._menu_kwargs())
 
     def _caption_label(self, text, menu):
         label = tk.Label(self._caption, text=text, bg=self._bg, fg=self._fg,
                          activebackground=self._fg, activeforeground=self._bg,
-                         font=FONTS["body"], padx=12, pady=6, cursor="hand2", bd=0)
-        label.bind("<Button-1>", lambda e, m=menu, w=label: self._post_menu(m, w))
+                         font=FONTS["body"], padx=12, pady=6, cursor="hand2", bd=0, takefocus=True)
+        label._caption_menu = menu
+        for event in ("<Button-1>", "<Return>", "<space>", "<Down>"):
+            label.bind(event, lambda e, m=menu, w=label: self._post_menu(m, w))
         label.bind("<Enter>", lambda e, w=label: w.configure(bg=self._fg, fg=self._bg))
-        label.bind("<Leave>", lambda e, w=label: w.configure(bg=self._bg, fg=self._fg))
+        label.bind("<Leave>", lambda e, w=label: self._restore_menu_label(w))
+        label.bind("<FocusIn>", lambda e, w=label: w.configure(bg=self._fg, fg=self._bg))
+        label.bind("<FocusOut>", lambda e, w=label: self._restore_menu_label(w))
         label.pack(side="left")
         self._menu_labels.append(label)
         return label
 
+    def _restore_menu_label(self, label):
+        menu = getattr(label, "_caption_menu", None)
+        if label.focus_get() is label or (menu is not None and menu.posted and menu._anchor is label):
+            label.configure(bg=self._fg, fg=self._bg)
+            return
+        label.configure(bg=self._bg, fg=self._fg)
+
     def _post_menu(self, menu, widget):
+        menu._anchor = widget
         menu.tk_popup(widget.winfo_rootx(), widget.winfo_rooty() + widget.winfo_height())
+        return "break"
 
     def _build_menus(self):
         # Popup menus only. Attaching them with configure(menu=) adds a white bar
@@ -527,21 +542,24 @@ class DownloaderApp(tk.Tk):
         self.configure(menu="")
         self._menu_labels = []
         self.file_menu = self._popup_menu()
-        self.file_menu.add_command(label="恢复断点任务", command=self._import_resume_meta)
-        self.file_menu.add_command(label="+  代理与自动续链", command=self._toggle_advanced)
+        self.file_menu.add_command(label="恢复断点任务", command=lambda: self._open_settings("resume"))
+        self.file_menu.add_separator()
+        self.file_menu.add_command(label="+  代理与自动续链", command=lambda: self._open_settings("proxy"))
         self.edit_menu = None
         self.view_menu = self._popup_menu()
         self.theme_label = tk.StringVar(value=self._theme_button_text())
-        self.view_menu.add_command(label=self.theme_label.get(), command=self._toggle_theme)
+        self.view_menu.add_command(label=self.theme_label.get(), command=lambda: self._open_settings("theme"))
+        self.view_menu.add_separator()
         self.bridge_var = tk.BooleanVar(value=bool(self._cfg.get("browser_bridge", True)))
         self.view_menu.add_checkbutton(label="浏览器增强", variable=self.bridge_var,
-                                       command=self._on_bridge_toggle)
+                                       command=lambda: self._open_settings_from_check("bridge", self.bridge_var))
         self.bridge_status_var = tk.StringVar(value="未启动")
         self.view_menu.add_command(label="未启动", state="disabled")
-        self.view_menu.add_command(label="安装说明", command=self._show_bridge_help)
+        self.view_menu.add_command(label="安装说明", command=lambda: self._open_settings("bridge_help"))
+        self.view_menu.add_separator()
         self.tls_var = tk.BooleanVar(value=bool(self._cfg.get("tls_impersonate", False)))
         self.view_menu.add_checkbutton(label="TLS 指纹伪装", variable=self.tls_var,
-                                       command=self._on_tls_toggle)
+                                       command=lambda: self._open_settings_from_check("tls", self.tls_var))
         self.tls_status_var = tk.StringVar(value="")
         self.view_menu.add_command(label="", state="disabled")
         self.bridge_status_var.trace_add("write", lambda *_: self._sync_menu_status())
@@ -550,34 +568,17 @@ class DownloaderApp(tk.Tk):
         if getattr(sys, "frozen", False):
             self.help_menu = self._popup_menu()
             self.update_status = tk.StringVar(value="%s · 自动更新已开启" % VERSION)
-            self.help_menu.add_command(label=self.update_status.get(), state="disabled")
-            self.help_menu.add_command(label="检查更新", command=self._check_updates)
-            self.help_menu.add_command(label="更新凭据", command=self._set_update_token)
+            self.help_menu.add_command(label=self.update_status.get(),
+                                       command=lambda: self._open_settings("version"))
+            self.help_menu.add_separator()
+            self.help_menu.add_command(label="检查更新", command=lambda: self._open_settings("version"))
+            self.help_menu.add_command(label="更新凭据", command=lambda: self._open_settings("version"))
             self.update_status.trace_add("write", lambda *_: self._sync_menu_status())
         self._caption_label("文件", self.file_menu)
         self._caption_label("视图", self.view_menu)
         if self.help_menu is not None:
             self._caption_label("帮助", self.help_menu)
-        self._proxy_window = tk.Toplevel(self)
-        self._proxy_window.title("代理与自动续链")
-        self._proxy_window.configure(bg=self._bg)
-        self._proxy_window.withdraw()
-        self._proxy_window.protocol("WM_DELETE_WINDOW", self._hide_advanced)
-        self.advanced_panel = ttk.Frame(self._proxy_window, padding=12)
-        ttk.Label(self.advanced_panel, text="代理（可选）").pack(anchor="w")
-        self.proxy_var = tk.StringVar(value=str(self._cfg.get("proxy", "")))
-        ttk.Entry(self.advanced_panel, textvariable=self.proxy_var, width=36).pack(fill="x", pady=(4, 2))
-        self.proxy_hint_var = tk.StringVar(value="")
-        ttk.Label(self.advanced_panel, textvariable=self.proxy_hint_var, wraplength=280,
-                  style="Small.TLabel").pack(anchor="w")
-        self.proxy_var.trace_add("write", self._on_proxy_change)
-        ttk.Label(self.advanced_panel, text="续链命令（可选）").pack(anchor="w", pady=(8, 0))
-        self.refresh_cmd_var = tk.StringVar(value=str(self._cfg.get("refresh_cmd", "")))
-        self._refresh_command = self.refresh_cmd_var.get()
-        self.refresh_cmd_var.trace_add("write", lambda *_: setattr(
-            self, "_refresh_command", self.refresh_cmd_var.get().strip()))
-        ttk.Entry(self.advanced_panel, textvariable=self.refresh_cmd_var, width=36).pack(fill="x", pady=(4, 2))
-        self._text_link(self.advanced_panel, "续链说明", self._show_refresh_help).pack(anchor="w", pady=(2, 0))
+        self._build_settings()
         self._remember_caption_metrics()
 
     def _remember_caption_metrics(self, _event=None):
@@ -644,17 +645,22 @@ class DownloaderApp(tk.Tk):
         save_config(persisted)
 
     def _set_update_token(self):
-        value = TextPrompt("GitHub 更新凭据",
-            "更新优先使用匿名访问。需要认证时，可输入仅限此仓库、Contents 只读权限的 GitHub 令牌。\n"
-            "令牌由 Windows 在本机加密保存。",
-            show="*", parent=self).result
-        if value:
-            try:
-                updater.save_token(value)
-            except updater.UpdateError as error:
-                messagebox.showerror("无法保存更新凭据", str(error), parent=self)
-                return
-            self._check_updates()
+        self._open_settings("token")
+
+    def _save_update_token(self):
+        value = self._token_var.get().strip()
+        self._token_error.set("")
+        if not value:
+            self._token_error.set("请输入令牌。")
+            return
+        try:
+            updater.save_token(value)
+        except updater.UpdateError as error:
+            self._token_error.set(str(error))
+            return
+        self._token_var.set("")
+        self._token_error.set("已保存。")
+        self._check_updates()
 
     def _auto_update(self):
         self._check_updates(automatic=True)
@@ -722,28 +728,197 @@ class DownloaderApp(tk.Tk):
         return True
 
     def _hide_advanced(self):
-        if self.advanced_panel.winfo_manager():
-            self.advanced_panel.pack_forget()
-        self._proxy_window.withdraw()
-        try:
-            self.file_menu.entryconfigure(1, label="+  代理与自动续链")
-        except tk.TclError:
-            pass
+        settings = getattr(self, "_settings", None)
+        if settings is not None:
+            settings.withdraw()
 
     def _toggle_advanced(self):
-        if self.advanced_panel.winfo_manager():
-            self._hide_advanced()
-            return
-        self.advanced_panel.pack(fill="both", expand=True)
-        self._proxy_window.configure(bg=self._bg)
-        self._proxy_window.geometry("+%d+%d" % (self.winfo_rootx() + 24, self.winfo_rooty() + 48))
-        self._proxy_window.deiconify()
-        self._proxy_window.lift()
+        self._open_settings("proxy")
+
+    def _open_settings_from_check(self, key, variable):
+        """Menu checks toggle before the command. Put the control back and open the panel."""
         try:
-            self.file_menu.entryconfigure(1, label="−  收起高级设置")
+            variable.set(not bool(variable.get()))
         except tk.TclError:
             pass
-        self._paint_chrome()
+        self._open_settings(key)
+
+    def _build_settings(self):
+        """One panel for every menu function. Menus stay on the caption and only open this."""
+        win = tk.Toplevel(self)
+        win.title("设置")
+        win.configure(bg=self._bg)
+        win.withdraw()
+        win.protocol("WM_DELETE_WINDOW", win.withdraw)
+        win.minsize(720, 420)
+        self._settings = win
+        self._settings_key = "resume"
+        self._settings_nav_buttons = {}
+        self._settings_nav_titles = {}
+        self._nav_images = []
+        self._settings_pages = {}
+        split = tk.Frame(win, bg=self._bg)
+        split.pack(fill="both", expand=True)
+        self._settings_nav = tk.Frame(split, bg=self._bg, width=196)
+        self._settings_nav.pack(side="left", fill="y")
+        self._settings_nav.pack_propagate(False)
+        self._settings_rule = tk.Frame(split, bg=self._fg, width=1)
+        self._settings_rule.pack(side="left", fill="y")
+        self._settings_detail = tk.Frame(split, bg=self._bg)
+        self._settings_detail.pack(side="left", fill="both", expand=True)
+
+        self._add_settings_page("resume", "恢复断点任务", self._page_resume)
+        self._add_settings_page("proxy", "代理与自动续链", self._page_proxy)
+        self._add_settings_page("theme", "主题", self._page_theme)
+        self._add_settings_page("bridge", "浏览器增强", self._page_bridge)
+        self._add_settings_page("bridge_help", "安装说明", self._page_bridge_help)
+        self._add_settings_page("tls", "TLS 指纹伪装", self._page_tls)
+        if getattr(sys, "frozen", False):
+            self._add_settings_page("version", "版本", self._page_version)
+        self._select_settings("resume")
+
+    def _add_settings_page(self, key, title, build):
+        row = tk.Canvas(self._settings_nav, width=196, height=40, bg=self._bg,
+                        highlightthickness=0, bd=0, cursor="hand2")
+        row.pack(fill="x")
+        row.bind("<Button-1>", lambda _e, name=key: self._select_settings(name))
+        self._settings_nav_buttons[key] = row
+        self._settings_nav_titles[key] = title
+        page = ttk.Frame(self._settings_detail, padding=20)
+        build(page)
+        self._settings_pages[key] = page
+
+    def _paint_nav(self):
+        images = []
+        width = 196
+        highlight_w, highlight_h, radius = width - 16, 32, 12
+        for key, row in self._settings_nav_buttons.items():
+            row.delete("all")
+            row.configure(bg=self._bg)
+            selected = key == self._settings_key
+            if selected:
+                plate = tk.PhotoImage(master=self._settings, width=highlight_w, height=highlight_h)
+                plate.put(" ".join("{" + " ".join(line) + "}" for line in menu_plate_rows(
+                    highlight_w, highlight_h, radius, self._fg, self._fg, self._bg, 1)))
+                images.append(plate)
+                row.create_image(8, 4, image=plate, anchor="nw")
+            row.create_text(22, 20, text=self._settings_nav_titles[key], anchor="w",
+                            fill=self._bg if selected else self._fg, font=FONTS["body"])
+            row.bind("<Button-1>", lambda _e, name=key: self._select_settings(name))
+        self._nav_images = images
+
+    def _page_resume(self, page):
+        ttk.Label(page, text="恢复断点任务", style="Section.TLabel").pack(anchor="w")
+        ttk.Label(page, text="选择以前保存的 .tdm.json，把未完成的下载放回队列。选中后点“继续”即从断点接着下。",
+                  wraplength=420, style="Small.TLabel").pack(anchor="w", pady=(8, 12))
+        ttk.Button(page, text="选择断点文件", command=self._import_resume_meta).pack(anchor="w")
+
+    def _page_proxy(self, page):
+        ttk.Label(page, text="代理与自动续链", style="Section.TLabel").pack(anchor="w")
+        self.advanced_panel = ttk.Frame(page)
+        self.advanced_panel.pack(fill="both", expand=True, pady=(12, 0))
+        ttk.Label(self.advanced_panel, text="代理（可选）").pack(anchor="w")
+        self.proxy_var = tk.StringVar(value=str(self._cfg.get("proxy", "")))
+        ttk.Entry(self.advanced_panel, textvariable=self.proxy_var, width=42).pack(fill="x", pady=(4, 2))
+        self.proxy_hint_var = tk.StringVar(value="")
+        ttk.Label(self.advanced_panel, textvariable=self.proxy_hint_var, wraplength=420,
+                  style="Small.TLabel").pack(anchor="w")
+        self.proxy_var.trace_add("write", self._on_proxy_change)
+        ttk.Label(self.advanced_panel, text="续链命令（可选）").pack(anchor="w", pady=(12, 0))
+        self.refresh_cmd_var = tk.StringVar(value=str(self._cfg.get("refresh_cmd", "")))
+        self._refresh_command = self.refresh_cmd_var.get()
+        self.refresh_cmd_var.trace_add("write", lambda *_: setattr(
+            self, "_refresh_command", self.refresh_cmd_var.get().strip()))
+        ttk.Entry(self.advanced_panel, textvariable=self.refresh_cmd_var, width=42).pack(fill="x", pady=(4, 2))
+        ttk.Label(self.advanced_panel, text=self._refresh_help_text(), wraplength=420,
+                  style="Small.TLabel").pack(anchor="w", pady=(8, 0))
+
+    def _page_theme(self, page):
+        ttk.Label(page, text="主题", style="Section.TLabel").pack(anchor="w")
+        ttk.Label(page, text="窗口只有浅黑和象牙白。切换后两个颜色对调。",
+                  wraplength=420, style="Small.TLabel").pack(anchor="w", pady=(8, 12))
+        ttk.Button(page, textvariable=self.theme_label, command=self._toggle_theme).pack(anchor="w")
+
+    def _page_bridge(self, page):
+        ttk.Label(page, text="浏览器增强", style="Section.TLabel").pack(anchor="w")
+        ttk.Checkbutton(page, text="开启浏览器增强", variable=self.bridge_var,
+                        command=self._on_bridge_toggle).pack(anchor="w", pady=(12, 4))
+        ttk.Label(page, textvariable=self.bridge_status_var, wraplength=420,
+                  style="Small.TLabel").pack(anchor="w")
+
+    def _page_bridge_help(self, page):
+        ttk.Label(page, text="安装说明", style="Section.TLabel").pack(anchor="w")
+        ttk.Label(page, text=self._bridge_help_text(), wraplength=440, justify="left",
+                  style="Small.TLabel").pack(anchor="w", pady=(8, 0))
+
+    def _page_tls(self, page):
+        ttk.Label(page, text="TLS 指纹伪装", style="Section.TLabel").pack(anchor="w")
+        ttk.Checkbutton(page, text="启用 TLS 指纹伪装", variable=self.tls_var,
+                        command=self._on_tls_toggle).pack(anchor="w", pady=(12, 4))
+        ttk.Label(page, textvariable=self.tls_status_var, wraplength=420,
+                  style="Small.TLabel").pack(anchor="w")
+
+    def _page_version(self, page):
+        ttk.Label(page, text="版本", style="Section.TLabel").pack(anchor="w")
+        ttk.Label(page, textvariable=self.update_status, wraplength=420).pack(anchor="w", pady=(12, 16))
+        ttk.Label(page, text="检查更新", style="Section.TLabel").pack(anchor="w")
+        ttk.Button(page, text="检查更新", command=self._check_updates).pack(anchor="w", pady=(8, 16))
+        ttk.Label(page, text="更新凭据", style="Section.TLabel").pack(anchor="w")
+        ttk.Label(page, text="更新优先使用匿名访问。需要认证时，可输入仅限此仓库、Contents 只读权限的 GitHub 令牌。令牌由 Windows 在本机加密保存。",
+                  wraplength=440, justify="left", style="Small.TLabel").pack(anchor="w", pady=(8, 8))
+        self._token_var = tk.StringVar()
+        self._token_error = tk.StringVar()
+        ttk.Entry(page, textvariable=self._token_var, show="*", width=42).pack(fill="x")
+        ttk.Button(page, text="保存凭据", command=self._save_update_token).pack(anchor="w", pady=(12, 4))
+        ttk.Label(page, textvariable=self._token_error, wraplength=420,
+                  style="Small.TLabel").pack(anchor="w")
+
+    def _select_settings(self, key):
+        if key in ("update", "token"):
+            key = "version"
+        if key not in self._settings_pages:
+            key = "resume"
+        self._settings_key = key
+        self._paint_nav()
+        for name, page in self._settings_pages.items():
+            if name == key:
+                page.pack(fill="both", expand=True)
+            else:
+                page.pack_forget()
+
+    def _open_settings(self, key):
+        self._select_settings(key)
+        win = self._settings
+        win.configure(bg=self._bg)
+        self._settings_nav.configure(bg=self._bg)
+        self._settings_detail.configure(bg=self._bg)
+        self._settings_rule.configure(bg=self._fg)
+        if not win.winfo_viewable():
+            win.geometry("860x600+%d+%d" % (self.winfo_rootx() + 48, self.winfo_rooty() + 72))
+        win.deiconify()
+        win.lift()
+        if os.name == "nt":
+            win.after_idle(lambda: _titlebar(win, self.theme_mode))
+
+    def _refresh_help_text(self):
+        return (
+            "部分下载地址是临时授权链接，过一段时间就会失效。\n"
+            "续链命令在下载源过期时自动运行，并把新的下载地址打印在输出的最后一行。\n"
+            "示例：python D:/tools/get_new_link.py\n"
+            "旧地址通过环境变量 TDM_EXPIRED_URL 传入。留空时，过期会在这里提示你粘贴新地址。"
+        )
+
+    def _bridge_help_text(self):
+        return (
+            "开启后，FetchDock 扩展可发送右键下载、网盘和自动接管的任务。\n\n"
+            "1. 打开浏览器扩展管理页（Chrome 地址栏输入 chrome://extensions/）\n"
+            "2. 打开右上角「开发者模式」开关\n"
+            "3. 点「加载已解压的扩展程序」，选择本程序目录下的：\n"
+            "   %s\n"
+            "4. 在扩展选项开启「自动接管浏览器下载」并授权。\n\n"
+            "详细步骤见该目录里的「安装说明.md」。"
+            % (APP_ROOT / "browser_ext")
+        )
 
     def _toggle_log(self):
         if self.log_panel.winfo_ismapped():
@@ -1114,8 +1289,15 @@ class DownloaderApp(tk.Tk):
 
     def _recolor(self):
         self._bg, self._fg = PALETTES[self.theme_mode]
-        if getattr(self, "_proxy_window", None) is not None:
-            self._proxy_window.configure(bg=self._bg)
+        settings = getattr(self, "_settings", None)
+        if settings is not None:
+            settings.configure(bg=self._bg)
+            self._settings_nav.configure(bg=self._bg)
+            self._settings_detail.configure(bg=self._bg)
+            self._settings_rule.configure(bg=self._fg)
+            self._select_settings(self._settings_key)
+            if os.name == "nt":
+                _titlebar(settings, self.theme_mode)
         colors = self._menu_kwargs()
         self._caption.configure(bg=self._bg)
         for label in getattr(self, "_menu_labels", ()):
@@ -1126,6 +1308,10 @@ class DownloaderApp(tk.Tk):
                 menu.configure(**{key: colors[key] for key in (
                     "background", "foreground", "activebackground", "activeforeground",
                     "disabledforeground")})
+        posted = getattr(self, "_posted_caption_menu", None)
+        anchor = getattr(posted, "_anchor", None) if posted is not None and posted.posted else None
+        if anchor is not None:
+            anchor.configure(bg=self._fg, fg=self._bg)
         self._paint_chrome()
         self.segment_canvas.configure(background=self._bg)
         self.log_text.configure(background=self._bg, foreground=self._fg, highlightbackground=self._fg,
@@ -1528,17 +1714,7 @@ class DownloaderApp(tk.Tk):
         return _hook
 
     def _show_refresh_help(self):
-        messagebox.showinfo(
-            "什么是续链命令？",
-            "部分下载地址是「临时授权链接」，过一段时间就会失效，"
-            "导致大文件下载失败。\n\n"
-            "续链命令是一段命令/脚本：下载源过期时本程序自动运行它，"
-            "它需要把「新的下载地址」打印在输出的最后一行。\n\n"
-            "示例：\n"
-            "  python D:/tools/get_new_link.py\n"
-            "（旧地址会通过环境变量 TDM_EXPIRED_URL 传入，方便脚本使用）\n\n"
-            "留空也可以：过期时会弹窗让你粘贴新地址，直接从断点继续，"
-            "已下载内容不会丢失。")
+        self._open_settings("proxy")
 
     # -------------------- 浏览器桥接（browser_bridge） --------------------
 
@@ -1616,17 +1792,7 @@ class DownloaderApp(tk.Tk):
             self._log("浏览器增强已关闭。")
 
     def _show_bridge_help(self):
-        messagebox.showinfo(
-            "浏览器增强",
-            "开启后，FetchDock 扩展可发送右键下载、网盘和自动接管的任务。\n\n"
-            "安装步骤：\n"
-            "1. 打开浏览器扩展管理页（Chrome 地址栏输入：chrome://extensions/）\n"
-            "2. 打开右上角「开发者模式」开关\n"
-            "3. 点「加载已解压的扩展程序」，选择本程序目录下的：\n"
-            "   %s\n"
-            "4. 在扩展选项开启「自动接管浏览器下载」并授权。\n\n"
-            "详细步骤见该目录里的「安装说明.md」。"
-            % (APP_ROOT / "browser_ext"))
+        self._open_settings("bridge_help")
 
     # -------------------- 桥接：任务快照与远程操作 --------------------
 

@@ -20,6 +20,7 @@ from fetchdock import gui
 from fetchdock.downloader import DownloadTask
 from fetchdock.native_chrome import CAPTION_BUTTONS, HTCAPTION, WM_GETTITLEBARINFOEX, WM_NCHITTEST, _TITLEBARINFOEX
 from fetchdock.paths import APP_ROOT
+from fetchdock.caption_menu import CaptionMenu
 from fetchdock.ui_theme import PALETTES
 
 
@@ -170,6 +171,9 @@ def main():
             assert [label.cget("text") for label in app._menu_labels] == ["文件", "视图"]
             assert app._caption.cget("bg") == PALETTES["dark"][0]
             assert app._menu_labels[0].cget("fg") == PALETTES["dark"][1]
+            assert isinstance(app.file_menu, CaptionMenu)
+            assert app.file_menu.cget("background") == PALETTES["dark"][0]
+            assert app.file_menu.cget("foreground") == PALETTES["dark"][1]
             assert app.file_menu.entrycget(0, "label") == "恢复断点任务"
             assert "代理" in app.file_menu.entrycget(1, "label")
             view_labels = [app.view_menu.entrycget(i, "label") for i in range(6)]
@@ -182,6 +186,18 @@ def main():
             assert app.pause_button.instate(["disabled"])
             assert app.resume_button.instate(["disabled"])
             check_native_caption(app)
+            file_label = app._menu_labels[0]
+            app.update()
+            assert bool(app.tk.getboolean(file_label.cget("takefocus")))
+            file_label.focus_force()
+            app.update()
+            file_label.event_generate("<KeyPress-Return>")
+            app.update()
+            assert app.file_menu.posted
+            app.focus_get().event_generate("<KeyPress-Escape>")
+            app.update()
+            assert not app.file_menu.posted and app.focus_get() is file_label
+            app.url_entry.focus_set()
             capture(app, args.output_dir / "浅黑-空队列.png")
 
             # Fixture data is for layout inspection only; no task starts.
@@ -240,6 +256,8 @@ def main():
             app.update()
             light_bg, light_fg = PALETTES["light"]
             assert app.cget("background") == app.segment_canvas.cget("background") == light_bg
+            assert app.file_menu.cget("background") == light_bg
+            assert app.file_menu.cget("foreground") == light_fg
             assert app.view_menu.entrycget(0, "label") == "切换到浅黑"
             assert app._caption.cget("bg") == light_bg
             assert app._menu_labels[0].cget("fg") == light_fg
@@ -275,21 +293,23 @@ def main():
             app.tasks[-1].filename = "一个很长的中文文件名_" * 24 + ".zip"
             app._update_progress(time.time())
 
-            advanced = False
+            app._open_settings("proxy")
+            app.update()
+            assert app._settings.winfo_viewable()
+            assert app._settings_nav.winfo_ismapped() and app._settings_detail.winfo_ismapped()
+            assert "代理" in app._settings_nav_titles["proxy"]
+            app._settings.withdraw()
             log_open = True
             for geometry in ("1120x740", "1280x840", "1440x900"):
                 app.geometry(geometry)
                 for _step in (0, 1):
-                    app._toggle_advanced()
                     app._toggle_log()
-                    advanced = not advanced
                     log_open = not log_open
                     app.update()
-                    assert bool(app.advanced_panel.winfo_manager()) == advanced
                     assert bool(app.log_panel.winfo_ismapped()) == log_open
                     assert app.tree.winfo_height() >= 100, "Queue collapsed"
                     assert app.log_button.winfo_rooty() + app.log_button.winfo_height() < app.winfo_rooty() + app.winfo_height()
-                    if geometry == "1120x740" and advanced:
+                    if geometry == "1120x740" and _step == 0:
                         capture(app, args.output_dir / "浅黑-紧凑模式.png")
 
             app._append_log("界面检查：日志展开与清空。")
