@@ -45,14 +45,13 @@ def menu_plate_rows(width, height, radius, fill, border, outside, stroke=1):
 
 
 def _stamp_check(image, size, color):
-    """Same two-tone check the theme draws on its checkboxes."""
-    start = round(size * .22)
-    bend = round(size * .43)
-    end = round(size * .77)
+    """Ivory check on the 浅黑 box. A dark tick disappears into the menu."""
+    start = round(size * .20)
+    bend = round(size * .42)
+    end = round(size * .78)
     for x in range(start, end + 1):
-        y = round(size * .63) - abs(x - bend)
-        if 0 <= y < size:
-            image.put(color, to=(x, y, x + 1, min(size, y + 2)))
+        y = round(size * .62) - abs(x - bend)
+        image.put(color, to=(x, max(0, y - 1), min(size, x + 2), min(size, y + 3)))
 
 
 class CaptionMenu:
@@ -70,6 +69,7 @@ class CaptionMenu:
         self._images = []
         self._checks = {}
         self._rows = []
+        self._row_widgets = []
         self._hover = None
         self._press_index = None
         self._font = None
@@ -237,6 +237,7 @@ class CaptionMenu:
         plate = tk.PhotoImage(master=self._win, width=width, height=height)
         plate.put(" ".join("{" + " ".join(row) + "}" for row in
                            menu_plate_rows(width, height, radius, fill, border, outside, stroke)))
+        self._discard_row_widgets()
         self._canvas.delete("all")
         self._plate = plate
         self._images = [plate]
@@ -266,10 +267,23 @@ class CaptionMenu:
         self._win.geometry("%dx%d" % (self._width, self._height))
         self._clip_round(self._width, self._height, self._radius)
 
+    def _discard_row_widgets(self, index=None):
+        kept = []
+        for widget, owner in self._row_widgets:
+            if index is None or owner == index:
+                try:
+                    widget.destroy()
+                except tk.TclError:
+                    pass
+            else:
+                kept.append((widget, owner))
+        self._row_widgets = kept
+
     def _draw_row(self, index):
         row = next(item for item in self._rows if item["index"] == index)
         tag = "row-%s" % index
         self._canvas.delete(tag)
+        self._discard_row_widgets(index)
         entry = row["entry"]
         enabled = entry.get("state", "normal") != "disabled"
         hot = self._hover == index and enabled
@@ -293,25 +307,31 @@ class CaptionMenu:
                     selected = bool(variable.get())
                 except tk.TclError:
                     selected = False
-            image = self._check_image(selected, hot, paper, ink)
+            image = self._check_image(selected, paper)
             self._canvas.create_image(x, cy, image=image, anchor="w", tags=tag)
         text_x = x + (self._box + self._gap if self._box else 0)
-        self._canvas.create_text(
-            text_x, cy, text=str(entry.get("label") or ""), anchor="w",
-            fill=ink, font=self._font, tags=tag)
+        # A real label keeps the words above the hover fill. Canvas text was
+        # getting painted over by that bar.
+        label = tk.Label(self._canvas, text=str(entry.get("label") or ""),
+                         bg=paper, fg=ink, font=self._font, bd=0, padx=0, pady=0,
+                         highlightthickness=0, anchor="w")
+        self._row_widgets.append((label, index))
+        self._canvas.create_window(text_x, cy, window=label, anchor="w", tags=tag)
 
-    def _check_image(self, selected, hot, paper, ink):
-        key = (selected, hot, paper, ink, self._box)
+    def _check_image(self, selected, row_bg):
+        """Box stays 浅黑. The tick is always the window's foreground, 象牙白 in the dark theme."""
+        background = self._options.get("background", PALETTES["dark"][0])
+        foreground = self._options.get("foreground", PALETTES["dark"][1])
+        key = (selected, row_bg, background, foreground, self._box)
         cached = self._checks.get(key)
         if cached is not None:
             return cached
         size = max(12, self._box)
-        fill = ink if selected else paper
-        rows = menu_plate_rows(size, size, 4, fill, ink, paper, 1)
+        rows = menu_plate_rows(size, size, 3, background, foreground, row_bg, 1)
         image = tk.PhotoImage(master=self._win, width=size, height=size)
         image.put(" ".join("{" + " ".join(row) + "}" for row in rows))
         if selected:
-            _stamp_check(image, size, paper)
+            _stamp_check(image, size, foreground)
         self._checks[key] = image
         self._images.append(image)
         return image

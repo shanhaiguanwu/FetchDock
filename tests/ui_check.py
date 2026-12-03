@@ -281,21 +281,23 @@ def main():
             app.tasks[-1].filename = "一个很长的中文文件名_" * 24 + ".zip"
             app._update_progress(time.time())
 
-            advanced = False
+            app._open_settings("proxy")
+            app.update()
+            assert app._settings.winfo_viewable()
+            assert app._settings_nav.winfo_ismapped() and app._settings_detail.winfo_ismapped()
+            assert "代理" in app._settings_nav_buttons["proxy"].cget("text")
+            app._settings.withdraw()
             log_open = True
             for geometry in ("1120x740", "1280x840", "1440x900"):
                 app.geometry(geometry)
                 for _step in (0, 1):
-                    app._toggle_advanced()
                     app._toggle_log()
-                    advanced = not advanced
                     log_open = not log_open
                     app.update()
-                    assert bool(app.advanced_panel.winfo_manager()) == advanced
                     assert bool(app.log_panel.winfo_ismapped()) == log_open
                     assert app.tree.winfo_height() >= 100, "Queue collapsed"
                     assert app.log_button.winfo_rooty() + app.log_button.winfo_height() < app.winfo_rooty() + app.winfo_height()
-                    if geometry == "1120x740" and advanced:
+                    if geometry == "1120x740" and _step == 0:
                         capture(app, args.output_dir / "浅黑-紧凑模式.png")
 
             app._append_log("界面检查：日志展开与清空。")

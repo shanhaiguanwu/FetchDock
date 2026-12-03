@@ -47,6 +47,21 @@ class CaptionMenuTests(unittest.TestCase):
         labels = [row["entry"]["label"] for row in self.menu._rows]
         self.assertEqual(labels, ["恢复断点任务", "+  代理与自动续链"])
 
+    def test_check_is_ivory_and_hover_keeps_the_label(self):
+        flag = tk.BooleanVar(self.root, True)
+        self.menu.add_checkbutton(label="浏览器增强", variable=flag)
+        self.menu._render()
+        image = self.menu._check_image(True, "#242424")
+        bend = round(image.width() * .42)
+        y = round(image.width() * .62)
+        self.assertEqual(_rgb(image.get(bend, y)), (255, 255, 240))
+        self.assertEqual(_rgb(image.get(image.width() // 2, 2)), (0x24, 0x24, 0x24))
+        self.menu._set_hover(0)
+        label = self.menu._row_widgets[0][0]
+        self.assertEqual(label.cget("text"), "浏览器增强")
+        self.assertEqual(label.cget("fg"), "#242424")
+        self.assertEqual(label.cget("bg"), "#FFFFF0")
+
     def test_checkbutton_toggles_then_runs_the_command(self):
         seen = []
         flag = tk.BooleanVar(self.root, False)
