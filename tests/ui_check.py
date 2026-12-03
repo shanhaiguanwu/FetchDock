@@ -5,6 +5,8 @@ python -m tests.ui_check --before  # capture the backed-up original UI
 """
 
 import argparse
+import ctypes
+from ctypes import wintypes
 from importlib import import_module
 import importlib.util
 import os
@@ -16,6 +18,7 @@ from unittest.mock import patch
 
 from fetchdock import gui
 from fetchdock.downloader import DownloadTask
+from fetchdock.native_chrome import CAPTION_BUTTONS, HTCAPTION, WM_GETTITLEBARINFOEX, WM_NCHITTEST, _TITLEBARINFOEX
 from fetchdock.paths import APP_ROOT
 from fetchdock.ui_theme import PALETTES
 
@@ -39,6 +42,48 @@ def capture(app, path):
                             app.winfo_rootx() + app.winfo_width(),
                             app.winfo_rooty() + app.winfo_height())).save(path)
         app.attributes("-topmost", False)
+
+
+def check_native_caption(app):
+    if os.name != "nt":
+        return
+    user32 = ctypes.WinDLL("user32")
+    user32.WindowFromPoint.argtypes = [wintypes.POINT]
+    user32.WindowFromPoint.restype = wintypes.HWND
+    user32.SendMessageW.argtypes = [wintypes.HWND, ctypes.c_uint, ctypes.c_size_t, ctypes.c_ssize_t]
+    user32.SendMessageW.restype = ctypes.c_ssize_t
+    app.attributes("-topmost", True)
+    try:
+        for state in ("normal", "zoomed"):
+            app.state(state)
+            app.update()
+            caption = app._caption
+            x = caption.winfo_rootx() + caption.winfo_width() // 2
+            y = caption.winfo_rooty() + caption.winfo_height() // 2
+            hwnd = user32.WindowFromPoint(wintypes.POINT(x, y))
+            assert hwnd == int(app.wm_frame(), 0), f"{state}: caption drag goes to a Tk child"
+            coords = ((y & 0xffff) << 16) | (x & 0xffff)
+            assert user32.SendMessageW(hwnd, WM_NCHITTEST, 0, coords) == HTCAPTION
+            for label in app._menu_labels:
+                center = wintypes.POINT(label.winfo_rootx() + label.winfo_width() // 2,
+                                        label.winfo_rooty() + label.winfo_height() // 2)
+                assert user32.WindowFromPoint(center) == label.winfo_id(), "Caption menu lost mouse input"
+            info = _TITLEBARINFOEX()
+            info.cbSize = ctypes.sizeof(info)
+            user32.SendMessageW(hwnd, WM_GETTITLEBARINFOEX, 0, ctypes.addressof(info))
+            for index, expected in CAPTION_BUTTONS:
+                button = info.rgrect[index]
+                assert button.left < button.right and button.top < button.bottom
+                x, y = (button.left + button.right) // 2, (button.top + button.bottom) // 2
+                assert user32.WindowFromPoint(wintypes.POINT(x, y)) == hwnd
+                coords = ((y & 0xffff) << 16) | (x & 0xffff)
+                hit = user32.SendMessageW(hwnd, WM_NCHITTEST, 0, coords)
+                assert hit == expected, f"{state}: system caption button {expected} hit as {hit}"
+    finally:
+        app.state("normal")
+        app.attributes("-topmost", False)
+        app.update()
+    print("PASS: native drag, caption buttons and menu input in normal and maximized windows")
 
 
 def check_refresh(app, output_dir):
@@ -136,6 +181,7 @@ def main():
             assert app.log_panel.winfo_ismapped(), "Log starts expanded"
             assert app.pause_button.instate(["disabled"])
             assert app.resume_button.instate(["disabled"])
+            check_native_caption(app)
             capture(app, args.output_dir / "浅黑-空队列.png")
 
             # Fixture data is for layout inspection only; no task starts.

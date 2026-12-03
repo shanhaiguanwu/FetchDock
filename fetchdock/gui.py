@@ -593,7 +593,7 @@ class DownloaderApp(tk.Tk):
         except tk.TclError:
             return
         self._remember_caption_metrics()
-        paint_native_chrome(self, None, self.theme_mode)
+        paint_native_chrome(self, self._caption, self.theme_mode)
 
     def _sync_menu_status(self):
         def mark(text):

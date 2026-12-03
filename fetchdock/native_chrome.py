@@ -6,17 +6,27 @@ instead. This module does not remove WS_CAPTION and does not start a move loop.
 """
 
 import ctypes
+from ctypes import wintypes
 import os
 
 from .ui_theme import _titlebar
 
 WM_NCCALCSIZE = 0x0083
 WM_NCHITTEST = 0x0084
+WM_NCMOUSEMOVE = 0x00A0
+WM_NCLBUTTONDOWN = 0x00A1
+WM_NCLBUTTONUP = 0x00A2
+WM_NCLBUTTONDBLCLK = 0x00A3
+WM_NCMOUSELEAVE = 0x02A2
+WM_GETTITLEBARINFOEX = 0x033F
 WM_WINDOWPOSCHANGING = 0x0046
 WM_ENTERSIZEMOVE = 0x0231
 WM_EXITSIZEMOVE = 0x0232
 SWP_NOSIZE = 0x0001
+HTTRANSPARENT = -1
 HTCAPTION = 2
+HTMINBUTTON = 8
+HTMAXBUTTON = 9
 HTLEFT = 10
 HTRIGHT = 11
 HTTOP = 12
@@ -25,10 +35,13 @@ HTTOPRIGHT = 14
 HTBOTTOM = 15
 HTBOTTOMLEFT = 16
 HTBOTTOMRIGHT = 17
+HTCLOSE = 20
 RESIZE_GRIP = 8
 SM_CYFRAME = 32
 SM_CXPADDEDBORDER = 92
 DWMWA_CAPTION_BUTTON_BOUNDS = 5
+CAPTION_BUTTONS = ((2, HTMINBUTTON), (3, HTMAXBUTTON), (5, HTCLOSE))
+UNAVAILABLE_CAPTION_BUTTON = 0x0001 | 0x8000 | 0x10000  # Unavailable, invisible, offscreen.
 
 _state = {"procs": {}, "caption": 32, "menus": 0, "framed": None, "sizing": False}
 
@@ -36,6 +49,11 @@ _state = {"procs": {}, "caption": 32, "menus": 0, "framed": None, "sizing": Fals
 class _RECT(ctypes.Structure):
     _fields_ = [("left", ctypes.c_long), ("top", ctypes.c_long),
                 ("right", ctypes.c_long), ("bottom", ctypes.c_long)]
+
+
+class _TITLEBARINFOEX(ctypes.Structure):
+    _fields_ = [("cbSize", wintypes.DWORD), ("rcTitleBar", wintypes.RECT),
+                ("rgstate", wintypes.DWORD * 6), ("rgrect", wintypes.RECT * 6)]
 
 
 class _WINDOWPOS(ctypes.Structure):
@@ -194,22 +212,41 @@ def _cancel_frame_growth(hwnd, lparam):
         border_w, border_h)
 
 
-def _hit_test(hwnd, wparam, lparam):
-    user32, dwmapi = _win32()
-    handled = ctypes.c_ssize_t()
-    if dwmapi.DwmDefWindowProc(
-            ctypes.c_void_p(_hwnd_key(hwnd)), WM_NCHITTEST, wparam, lparam, ctypes.byref(handled)):
-        if handled.value not in (0, 1):
-            return handled.value
+def _screen_point(lparam):
+    return wintypes.POINT(ctypes.c_short(lparam & 0xFFFF).value,
+                          ctypes.c_short((lparam >> 16) & 0xFFFF).value)
 
-    class _POINT(ctypes.Structure):
-        _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
 
-    pt = _POINT(ctypes.c_short(lparam & 0xFFFF).value, ctypes.c_short((lparam >> 16) & 0xFFFF).value)
+def _client_point(user32, hwnd, lparam):
+    point = _screen_point(lparam)
+    user32.ScreenToClient(hwnd, ctypes.byref(point))
+    return point
+
+
+def _caption_button_at(hwnd, point):
+    info = _TITLEBARINFOEX()
+    info.cbSize = ctypes.sizeof(info)
+    _call_previous(hwnd, WM_GETTITLEBARINFOEX, 0, ctypes.addressof(info))
+    for index, hit in CAPTION_BUTTONS:
+        rect = info.rgrect[index]
+        if (not info.rgstate[index] & UNAVAILABLE_CAPTION_BUTTON and
+                rect.left <= point.x < rect.right and rect.top <= point.y < rect.bottom):
+            return hit
+    return None
+
+
+def _hit_test(hwnd, lparam):
+    user32, _dwm = _win32()
     handle = ctypes.c_void_p(_hwnd_key(hwnd))
-    user32.ScreenToClient(handle, ctypes.byref(pt))
-    if 0 <= pt.y < _state["caption"] and pt.x < _state["menus"]:
-        return 1  # HTCLIENT, so the menu labels receive the click
+    pt = _client_point(user32, handle, lparam)
+    on_caption = 0 <= pt.y < _state["caption"]
+    if on_caption:
+        if pt.x < _state["menus"]:
+            return 1  # HTCLIENT, so the menu labels receive the click.
+        # DWM can miss the caption buttons after the maximized client rect is inset.
+        button = _caption_button_at(hwnd, _screen_point(lparam))
+        if button is not None:
+            return button
     bounds = _RECT()
     user32.GetClientRect(handle, ctypes.byref(bounds))
     width = bounds.right - bounds.left
@@ -235,13 +272,20 @@ def _hit_test(hwnd, wparam, lparam):
             return HTBOTTOM
         if top:
             return HTTOP
-    if 0 <= pt.y < _state["caption"]:
+    if on_caption:
         return HTCAPTION
     return None
 
 
 def _on_message(hwnd, msg, wparam, lparam):
     try:
+        if msg in (WM_NCHITTEST, WM_NCMOUSEMOVE, WM_NCMOUSELEAVE,
+                   WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCLBUTTONDBLCLK):
+            _user32, dwmapi = _win32()
+            handled = ctypes.c_ssize_t()
+            if dwmapi.DwmDefWindowProc(hwnd, msg, wparam, lparam, ctypes.byref(handled)):
+                if msg != WM_NCHITTEST or handled.value not in (0, 1):
+                    return handled.value
         if msg == WM_ENTERSIZEMOVE:
             _state["sizing"] = True
         elif msg == WM_EXITSIZEMOVE:
@@ -251,7 +295,7 @@ def _on_message(hwnd, msg, wparam, lparam):
         if msg == WM_WINDOWPOSCHANGING and lparam:
             _cancel_frame_growth(hwnd, lparam)
         if msg == WM_NCHITTEST and lparam:
-            hit = _hit_test(hwnd, wparam, lparam)
+            hit = _hit_test(hwnd, lparam)
             if hit is not None:
                 return hit
         return _call_previous(hwnd, msg, wparam, lparam)
@@ -262,7 +306,16 @@ def _on_message(hwnd, msg, wparam, lparam):
             return 0
 
 
-def _install_proc(hwnd):
+def _on_caption_child_message(hwnd, msg, wparam, lparam):
+    if msg == WM_NCHITTEST:
+        user32, _dwm = _win32()
+        point = _client_point(user32, ctypes.c_void_p(_hwnd_key(hwnd)), lparam)
+        if 0 <= point.y < _state["caption"]:
+            return HTTRANSPARENT
+    return _call_previous(hwnd, msg, wparam, lparam)
+
+
+def _install_proc(hwnd, handler):
     key = _hwnd_key(hwnd)
     if key in _state["procs"]:
         return
@@ -272,7 +325,7 @@ def _install_proc(hwnd):
         return
     callback = ctypes.WINFUNCTYPE(
         ctypes.c_ssize_t, ctypes.c_void_p, ctypes.c_uint, ctypes.c_ssize_t, ctypes.c_ssize_t
-    )(_on_message)
+    )(handler)
     address = ctypes.cast(callback, ctypes.c_void_p).value
     if not address:
         return
@@ -280,20 +333,25 @@ def _install_proc(hwnd):
     user32.SetWindowLongPtrW(ctypes.c_void_p(key), -4, address)
 
 
-def paint(root, _menubar, mode):
+def paint(root, caption, mode):
     """Color the system caption. On Windows, fold that row into the client."""
     _titlebar(root, mode)
     if os.name != "nt":
         return
     try:
         hwnd = int(root.wm_frame(), 0)
+        client = root.winfo_id()
     except (AttributeError, ValueError, Exception):
         return
-    if not hwnd:
+    # Tk can report the client itself before it creates the Windows wrapper.
+    if not hwnd or hwnd == client:
         return
     try:
         user32, dwmapi = _win32()
-        _install_proc(hwnd)
+        _install_proc(hwnd, _on_message)
+        # The caption background and Tk client otherwise receive the mouse before the system frame.
+        _install_proc(client, _on_caption_child_message)
+        _install_proc(caption.winfo_id(), _on_caption_child_message)
         height = _state["caption"] or caption_row_height(root)
         dwmapi.DwmExtendFrameIntoClientArea(
             ctypes.c_void_p(hwnd), ctypes.byref(_MARGINS(0, 0, height, 0)))
