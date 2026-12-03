@@ -512,18 +512,21 @@ class DownloaderApp(tk.Tk):
     def _caption_label(self, text, menu):
         label = tk.Label(self._caption, text=text, bg=self._bg, fg=self._fg,
                          activebackground=self._fg, activeforeground=self._bg,
-                         font=FONTS["body"], padx=12, pady=6, cursor="hand2", bd=0)
+                         font=FONTS["body"], padx=12, pady=6, cursor="hand2", bd=0, takefocus=True)
         label._caption_menu = menu
-        label.bind("<Button-1>", lambda e, m=menu, w=label: self._post_menu(m, w))
+        for event in ("<Button-1>", "<Return>", "<space>", "<Down>"):
+            label.bind(event, lambda e, m=menu, w=label: self._post_menu(m, w))
         label.bind("<Enter>", lambda e, w=label: w.configure(bg=self._fg, fg=self._bg))
         label.bind("<Leave>", lambda e, w=label: self._restore_menu_label(w))
+        label.bind("<FocusIn>", lambda e, w=label: w.configure(bg=self._fg, fg=self._bg))
+        label.bind("<FocusOut>", lambda e, w=label: self._restore_menu_label(w))
         label.pack(side="left")
         self._menu_labels.append(label)
         return label
 
     def _restore_menu_label(self, label):
         menu = getattr(label, "_caption_menu", None)
-        if menu is not None and menu.posted and getattr(menu, "_anchor", None) is label:
+        if label.focus_get() is label or (menu is not None and menu.posted and menu._anchor is label):
             label.configure(bg=self._fg, fg=self._bg)
             return
         label.configure(bg=self._bg, fg=self._fg)
@@ -531,6 +534,7 @@ class DownloaderApp(tk.Tk):
     def _post_menu(self, menu, widget):
         menu._anchor = widget
         menu.tk_popup(widget.winfo_rootx(), widget.winfo_rooty() + widget.winfo_height())
+        return "break"
 
     def _build_menus(self):
         # Popup menus only. Attaching them with configure(menu=) adds a white bar

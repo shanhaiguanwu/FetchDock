@@ -1,6 +1,8 @@
 """Caption popups keep the existing entries and the window colors."""
-import unittest
+import os
 import tkinter as tk
+import unittest
+from unittest.mock import Mock, patch
 
 from fetchdock.caption_menu import CaptionMenu
 from fetchdock.ui_theme import FONTS, PALETTES
@@ -112,3 +114,54 @@ class CaptionMenuTests(unittest.TestCase):
                          (255, 255, 240))
         self.menu.unpost()
         self.assertFalse(self.menu.posted)
+
+    def test_keyboard_selects_enabled_items_and_restores_focus(self):
+        invoked = []
+        self.menu.add_command(label="First", command=lambda: invoked.append("first"))
+        self.menu.add_command(label="Unavailable", state="disabled")
+        self.menu.add_command(label="Last", command=lambda: invoked.append("last"))
+        entry = tk.Entry(self.root)
+        entry.pack()
+        self.root.deiconify()
+        self.root.update()
+        entry.focus_force()
+        self.root.update()
+
+        self.menu.tk_popup(80, 80)
+        self.root.update()
+        self.assertIs(self.root.focus_get(), self.menu._win)
+        for key in ("Up", "Down", "Down", "Return"):
+            self.root.focus_get().event_generate(f"<KeyPress-{key}>")
+            self.root.update()
+        self.assertEqual(invoked, ["last"])
+        self.assertFalse(self.menu.posted)
+        self.assertIs(self.root.focus_get(), entry)
+
+        self.menu.tk_popup(80, 80)
+        self.root.update()
+        self.root.focus_get().event_generate("<KeyPress-Escape>")
+        self.root.update()
+        self.assertFalse(self.menu.posted)
+        self.assertIs(self.root.focus_get(), entry)
+
+    def test_popup_clamps_to_the_caption_monitors_work_area(self):
+        anchor = Mock()
+        anchor.winfo_rootx.return_value = 3210
+        anchor.winfo_rooty.return_value = 1020
+        anchor.winfo_width.return_value = 50
+        anchor.winfo_height.return_value = 40
+        with (patch.object(self.menu, "_anchor", anchor),
+              patch("fetchdock.caption_menu.monitor_work_area", return_value=(1920, 0, 3264, 1060)) as work_area):
+            self.assertEqual(self.menu._clamp(3210, 1060, 240, 200), (3024, 820))
+        work_area.assert_called_once_with(3235, 1040)
+
+    @unittest.skipUnless(os.name == "nt", "Windows signed popup geometry")
+    def test_popup_keeps_negative_virtual_screen_coordinates(self):
+        self.menu.add_command(label="Secondary monitor")
+        self.root.deiconify()
+        self.root.update()
+        with patch("fetchdock.caption_menu.monitor_work_area",
+                   return_value=(-1280, -800, 0, 0)):
+            self.menu.tk_popup(-900, -650)
+            self.root.update()
+            self.assertEqual((self.menu._win.winfo_rootx(), self.menu._win.winfo_rooty()), (-900, -650))

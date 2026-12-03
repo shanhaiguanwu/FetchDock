@@ -40,6 +40,7 @@ RESIZE_GRIP = 8
 SM_CYFRAME = 32
 SM_CXPADDEDBORDER = 92
 DWMWA_CAPTION_BUTTON_BOUNDS = 5
+MONITOR_DEFAULTTONEAREST = 2
 CAPTION_BUTTONS = ((2, HTMINBUTTON), (3, HTMAXBUTTON), (5, HTCLOSE))
 UNAVAILABLE_CAPTION_BUTTON = 0x0001 | 0x8000 | 0x10000  # Unavailable, invisible, offscreen.
 
@@ -54,6 +55,11 @@ class _RECT(ctypes.Structure):
 class _TITLEBARINFOEX(ctypes.Structure):
     _fields_ = [("cbSize", wintypes.DWORD), ("rcTitleBar", wintypes.RECT),
                 ("rgstate", wintypes.DWORD * 6), ("rgrect", wintypes.RECT * 6)]
+
+
+class _MONITORINFO(ctypes.Structure):
+    _fields_ = [("cbSize", wintypes.DWORD), ("monitor", wintypes.RECT),
+                ("work", wintypes.RECT), ("flags", wintypes.DWORD)]
 
 
 class _WINDOWPOS(ctypes.Structure):
@@ -105,6 +111,10 @@ def _win32():
         return cached
     user32 = ctypes.WinDLL("user32", use_last_error=True)
     dwmapi = ctypes.WinDLL("dwmapi", use_last_error=True)
+    user32.MonitorFromPoint.argtypes = [wintypes.POINT, wintypes.DWORD]
+    user32.MonitorFromPoint.restype = wintypes.HMONITOR
+    user32.GetMonitorInfoW.argtypes = [wintypes.HMONITOR, ctypes.POINTER(_MONITORINFO)]
+    user32.GetMonitorInfoW.restype = wintypes.BOOL
     user32.GetSystemMetrics.argtypes = [ctypes.c_int]
     user32.GetSystemMetrics.restype = ctypes.c_int
     user32.ScreenToClient.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
@@ -146,6 +156,20 @@ def _win32():
     dwmapi.DwmGetWindowAttribute.restype = ctypes.c_long
     _win32.pair = (user32, dwmapi)
     return _win32.pair
+
+
+def monitor_work_area(x, y):
+    """Return the work area of the display nearest this virtual-screen point."""
+    if os.name != "nt":
+        return None
+    user32, _dwm = _win32()
+    monitor = user32.MonitorFromPoint(wintypes.POINT(x, y), MONITOR_DEFAULTTONEAREST)
+    info = _MONITORINFO()
+    info.cbSize = ctypes.sizeof(info)
+    if monitor and user32.GetMonitorInfoW(monitor, ctypes.byref(info)):
+        work = info.work
+        return work.left, work.top, work.right, work.bottom
+    return None
 
 
 def _call_previous(hwnd, msg, wparam, lparam):

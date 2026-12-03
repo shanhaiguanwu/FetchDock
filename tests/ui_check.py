@@ -186,6 +186,18 @@ def main():
             assert app.pause_button.instate(["disabled"])
             assert app.resume_button.instate(["disabled"])
             check_native_caption(app)
+            file_label = app._menu_labels[0]
+            app.update()
+            assert bool(app.tk.getboolean(file_label.cget("takefocus")))
+            file_label.focus_force()
+            app.update()
+            file_label.event_generate("<KeyPress-Return>")
+            app.update()
+            assert app.file_menu.posted
+            app.focus_get().event_generate("<KeyPress-Escape>")
+            app.update()
+            assert not app.file_menu.posted and app.focus_get() is file_label
+            app.url_entry.focus_set()
             capture(app, args.output_dir / "浅黑-空队列.png")
 
             # Fixture data is for layout inspection only; no task starts.

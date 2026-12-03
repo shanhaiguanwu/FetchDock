@@ -9,6 +9,7 @@ import os
 import tkinter as tk
 import tkinter.font as tkfont
 
+from .native_chrome import monitor_work_area
 from .ui_theme import FONTS, PALETTES
 
 # Keyed out on Windows so the rectangular popup reads as a rounded plate.
@@ -63,6 +64,8 @@ class CaptionMenu:
         self.entries = []
         self.posted = False
         self._anchor = None
+        self._position = (0, 0)
+        self._previous_focus = None
         self._win = None
         self._canvas = None
         self._plate = None
@@ -146,13 +149,15 @@ class CaptionMenu:
         if previous is not None and previous is not self:
             previous.unpost()
         self._ensure()
+        if not self.posted:
+            self._previous_focus = self.master.focus_get()
         self.posted = True
+        self._position = (int(x), int(y))
         self._hover = None
         self._press_index = None
         self.master._posted_caption_menu = self
         width, height = self._render()
-        x, y = self._clamp(int(x), int(y), width, height)
-        self._win.geometry("%dx%d+%d+%d" % (width, height, x, y))
+        self._place()
         self._key_corners()
         self._win.deiconify()
         self._win.lift()
@@ -163,6 +168,7 @@ class CaptionMenu:
         self._win.update_idletasks()
         self._clip_round(width, height, self._radius)
         self._grab()
+        self._win.focus_set()
         self._paint_anchor(True)
 
     def unpost(self):
@@ -172,8 +178,13 @@ class CaptionMenu:
         if getattr(self.master, "_posted_caption_menu", None) is self:
             self.master._posted_caption_menu = None
         self._paint_anchor(False)
+        previous_focus = self._previous_focus
+        self._previous_focus = None
         if self._win is None:
             return
+        focus = self.master.focus_get()
+        restore_focus = (previous_focus is not None and focus is not None and
+                         focus.winfo_toplevel() is self._win)
         try:
             self._win.grab_release()
         except tk.TclError:
@@ -184,6 +195,8 @@ class CaptionMenu:
             pass
         try:
             self._win.withdraw()
+            if restore_focus and previous_focus.winfo_exists():
+                previous_focus.focus_set()
         except tk.TclError:
             pass
 
@@ -211,6 +224,7 @@ class CaptionMenu:
             widget.bind("<Down>", self._down)
             widget.bind("<Return>", self._return)
             widget.bind("<KP_Enter>", self._return)
+            widget.bind("<space>", self._return)
 
     def _render(self):
         self._ensure()
@@ -283,8 +297,13 @@ class CaptionMenu:
     def _fit_posted(self):
         if self._win is None or not self.posted:
             return
-        self._win.geometry("%dx%d" % (self._width, self._height))
+        self._place()
         self._clip_round(self._width, self._height, self._radius)
+
+    def _place(self):
+        x, y = self._clamp(*self._position, self._width, self._height)
+        # The leading plus signs keep negative values absolute in Tk geometry.
+        self._win.geometry("%dx%d+%d+%d" % (self._width, self._height, x, y))
 
     def _discard_row_widgets(self, index=None):
         kept = []
@@ -357,16 +376,23 @@ class CaptionMenu:
 
     def _clamp(self, x, y, width, height):
         try:
-            screen_w = self.master.winfo_screenwidth()
-            screen_h = self.master.winfo_screenheight()
+            anchor = self._anchor
+            if anchor is None:
+                anchor_top = y
+                area = monitor_work_area(x, y)
+            else:
+                anchor_top = anchor.winfo_rooty()
+                area = monitor_work_area(anchor.winfo_rootx() + anchor.winfo_width() // 2,
+                                         anchor_top + anchor.winfo_height() // 2)
+            if area is None:
+                left, top = self.master.winfo_vrootx(), self.master.winfo_vrooty()
+                area = (left, top, left + self.master.winfo_vrootwidth(), top + self.master.winfo_vrootheight())
         except tk.TclError:
             return x, y
-        if x + width > screen_w:
-            x = max(0, screen_w - width)
-        if y + height > screen_h:
-            above = y - height
-            y = above if above >= 0 else max(0, screen_h - height)
-        return max(0, x), max(0, y)
+        left, top, right, bottom = area
+        if y + height > bottom and anchor_top - height >= top:
+            y = anchor_top - height
+        return max(left, min(x, right - width)), max(top, min(y, bottom - height))
 
     def _key_corners(self):
         if os.name != "nt" or self._win is None:
