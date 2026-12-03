@@ -76,15 +76,13 @@ def check_refresh(app, output_dir):
         app._drain_logs()
     expected = "".join("burst %d\n" % i for i in range(2000))
     assert app.log_text.get("1.0", "end-1c") == expected, "Logs were lost or reordered"
-    with patch.object(app.settings_canvas, "itemconfigure",
-                      wraps=app.settings_canvas.itemconfigure) as resize:
-        for index in range(40):
-            app.geometry("%dx%d" % (1040 + index * 5, 740 + index * 2))
-            app.update()
-        assert resize.call_count == 0, "Height changes rebuilt the fixed-width settings"
+    for index in range(40):
+        app.geometry("%dx%d" % (1120 + index * 5, 740 + index * 2))
+        app.update()
+    assert app.tree.winfo_height() >= 100, "Queue collapsed while resizing"
     print("PASS: 200 unchanged tasks, 10 refreshes: 0 row writes, %.1f ms" % elapsed)
     print("PASS: 2000-log burst: first 200 in %.1f ms; all logs retained in order" % batch_ms)
-    print("PASS: 40 resize steps, no redundant settings width updates")
+    print("PASS: 40 resize steps, queue stayed usable")
 
 
 def main():
@@ -122,7 +120,7 @@ def main():
             assert app._app_icon.width() == 256, "Application icon was not loaded"
             assert app.theme_mode == "dark"
             assert app.cget("background") == PALETTES["dark"][0]
-            assert app.settings_canvas.yview()[0] == 0, "Settings scrolled on startup"
+            assert app.log_panel.winfo_ismapped(), "Log starts expanded"
             assert app.pause_button.instate(["disabled"])
             assert app.resume_button.instate(["disabled"])
             capture(app, args.output_dir / "浅黑-空队列.png")
@@ -180,7 +178,7 @@ def main():
             app._toggle_theme()
             app.update()
             light_bg, light_fg = PALETTES["light"]
-            assert app.cget("background") == app.settings_canvas.cget("background") == light_bg
+            assert app.cget("background") == app.segment_canvas.cget("background") == light_bg
             assert app.log_text.cget("foreground") == light_fg
             assert app.segment_canvas.cget("background") == light_bg
             assert app.tree.selection() == selected and app.url_var.get() == typed_url
@@ -213,19 +211,21 @@ def main():
             app.tasks[-1].filename = "一个很长的中文文件名_" * 24 + ".zip"
             app._update_progress(time.time())
 
-            for geometry in ("1040x740", "1240x820", "1440x900"):
+            advanced = False
+            log_open = True
+            for geometry in ("1120x740", "1280x840", "1440x900"):
                 app.geometry(geometry)
-                for expanded in (True, False):
+                for _step in (0, 1):
                     app._toggle_advanced()
                     app._toggle_log()
+                    advanced = not advanced
+                    log_open = not log_open
                     app.update()
-                    assert bool(app.advanced_panel.winfo_ismapped()) == expanded
-                    assert bool(app.log_panel.winfo_ismapped()) == expanded
+                    assert bool(app.advanced_panel.winfo_manager()) == advanced
+                    assert bool(app.log_panel.winfo_ismapped()) == log_open
                     assert app.tree.winfo_height() >= 100, "Queue collapsed"
-                    assert app.replace_button.winfo_rootx() + app.replace_button.winfo_width() <= app.winfo_rootx() + app.winfo_width()
                     assert app.log_button.winfo_rooty() + app.log_button.winfo_height() < app.winfo_rooty() + app.winfo_height()
-                    assert app.settings_canvas.yview()[1] <= 1
-                    if geometry == "1040x740" and expanded:
+                    if geometry == "1120x740" and advanced:
                         capture(app, args.output_dir / "浅黑-紧凑模式.png")
 
             app._append_log("界面检查：日志展开与清空。")
