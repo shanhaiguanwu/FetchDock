@@ -539,17 +539,20 @@ class DownloaderApp(tk.Tk):
         self._menu_labels = []
         self.file_menu = self._popup_menu()
         self.file_menu.add_command(label="恢复断点任务", command=lambda: self._open_settings("resume"))
+        self.file_menu.add_separator()
         self.file_menu.add_command(label="+  代理与自动续链", command=lambda: self._open_settings("proxy"))
         self.edit_menu = None
         self.view_menu = self._popup_menu()
         self.theme_label = tk.StringVar(value=self._theme_button_text())
         self.view_menu.add_command(label=self.theme_label.get(), command=lambda: self._open_settings("theme"))
+        self.view_menu.add_separator()
         self.bridge_var = tk.BooleanVar(value=bool(self._cfg.get("browser_bridge", True)))
         self.view_menu.add_checkbutton(label="浏览器增强", variable=self.bridge_var,
                                        command=lambda: self._open_settings_from_check("bridge", self.bridge_var))
         self.bridge_status_var = tk.StringVar(value="未启动")
         self.view_menu.add_command(label="未启动", state="disabled")
         self.view_menu.add_command(label="安装说明", command=lambda: self._open_settings("bridge_help"))
+        self.view_menu.add_separator()
         self.tls_var = tk.BooleanVar(value=bool(self._cfg.get("tls_impersonate", False)))
         self.view_menu.add_checkbutton(label="TLS 指纹伪装", variable=self.tls_var,
                                        command=lambda: self._open_settings_from_check("tls", self.tls_var))
@@ -563,6 +566,7 @@ class DownloaderApp(tk.Tk):
             self.update_status = tk.StringVar(value="%s · 自动更新已开启" % VERSION)
             self.help_menu.add_command(label=self.update_status.get(),
                                        command=lambda: self._open_settings("version"))
+            self.help_menu.add_separator()
             self.help_menu.add_command(label="检查更新", command=lambda: self._open_settings("update"))
             self.help_menu.add_command(label="更新凭据", command=lambda: self._open_settings("token"))
             self.update_status.trace_add("write", lambda *_: self._sync_menu_status())

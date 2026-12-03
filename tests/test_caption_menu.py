@@ -62,6 +62,22 @@ class CaptionMenuTests(unittest.TestCase):
         self.assertEqual(label.cget("fg"), "#242424")
         self.assertEqual(label.cget("bg"), "#FFFFF0")
 
+    def test_separator_is_a_rule_and_not_a_command(self):
+        self.menu.add_command(label="恢复断点任务")
+        self.menu.add_separator()
+        self.menu.add_command(label="+  代理与自动续链")
+        self.assertEqual(len(self.menu.entries), 2)
+        self.assertEqual(self.menu.entrycget(0, "label"), "恢复断点任务")
+        self.assertEqual(self.menu.entrycget(1, "label"), "+  代理与自动续链")
+        self.menu._render()
+        rules = self.menu._canvas.find_withtag("rule")
+        self.assertEqual(len(rules), 1)
+        self.assertEqual(self.menu._canvas.itemcget(rules[0], "fill"), "#FFFFF0")
+        top, bottom = self.menu._rows[0]["y1"], self.menu._rows[1]["y0"]
+        rule_y = self.menu._rule_ys[0]
+        self.assertGreater(rule_y, top)
+        self.assertLess(rule_y, bottom)
+
     def test_checkbutton_toggles_then_runs_the_command(self):
         seen = []
         flag = tk.BooleanVar(self.root, False)

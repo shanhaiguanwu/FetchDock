@@ -70,6 +70,7 @@ class CaptionMenu:
         self._checks = {}
         self._rows = []
         self._row_widgets = []
+        self._breaks = set()
         self._hover = None
         self._press_index = None
         self._font = None
@@ -114,6 +115,11 @@ class CaptionMenu:
                  "command": command, "state": state}
         entry.update(kwargs)
         self.entries.append(entry)
+
+    def add_separator(self, **kwargs):
+        """A thin rule before the next item. Not a command, so entry indexes stay put."""
+        if self.entries:
+            self._breaks.add(len(self.entries))
 
     def entrycget(self, index, option):
         try:
@@ -213,7 +219,9 @@ class CaptionMenu:
         pad = radius
         stroke = 1
         self._font = tkfont.Font(master=self.master, font=self._options.get("font") or FONTS["body"])
-        row_h = max(self._font.metrics("linespace") + round(10 * scale), round(32 * scale))
+        row_h = max(self._font.metrics("linespace") + round(12 * scale), round(34 * scale))
+        # The reference leaves about half a row of air around each group rule.
+        sep_h = max(round(16 * scale), 14)
         visible = []
         for index, entry in enumerate(self.entries):
             label = str(entry.get("label") or "")
@@ -228,7 +236,8 @@ class CaptionMenu:
             text_w = max(text_w, self._font.measure(str(entry.get("label") or "")))
         inner = text_w + (box + gap if has_checks else 0)
         width = max(inner, round(128 * scale)) + pad * 2 + stroke * 2
-        height = pad * 2 + stroke * 2 + row_h * max(1, len(visible))
+        breaks = sum(1 for index, _entry in visible if index in self._breaks)
+        height = pad * 2 + stroke * 2 + row_h * max(1, len(visible)) + sep_h * breaks
         fill = self._options.get("background", PALETTES["dark"][0])
         border = self._options.get("foreground", PALETTES["dark"][1])
         # Corners stay the key color so the HWND can drop them. The ivory stroke
@@ -253,12 +262,22 @@ class CaptionMenu:
         self._win.configure(bg=outside)
         self._canvas.create_image(0, 0, image=plate, anchor="nw", tags="plate")
         self._rows = []
+        self._rule_ys = []
         y = stroke + pad
         for index, entry in visible:
+            if index in self._breaks:
+                self._rule_ys.append(y + sep_h // 2)
+                y += sep_h
             self._rows.append({"index": index, "y0": y, "y1": y + row_h, "entry": entry})
             y += row_h
         for row in self._rows:
             self._draw_row(row["index"])
+        rule = self._options.get("foreground", PALETTES["dark"][1])
+        inset = max(pad, round(12 * scale))
+        for rule_y in self._rule_ys:
+            self._canvas.create_rectangle(
+                inset, rule_y, width - inset, rule_y + 1,
+                outline="", fill=rule, tags="rule")
         return width, height
 
     def _fit_posted(self):
