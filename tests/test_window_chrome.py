@@ -1,6 +1,7 @@
 """The overall progress bar stays one open-ended stadium."""
 import unittest
 
+from fetchdock.caption_menu import MENU_CHROMA, menu_plate_rows
 from fetchdock.gui import progress_bar_rows
 from fetchdock.native_chrome import client_edges, without_frame_growth
 
@@ -58,3 +59,18 @@ class ProgressBarTests(unittest.TestCase):
         rows = progress_bar_rows(64, 8, 0, BG, FG)
         self.assertGreater(_open_slot(rows[4], BG, FG), 8)
         self.assertTrue(any(color == FG for color in rows[4]))
+
+
+class MenuPlateTests(unittest.TestCase):
+    def test_corners_fall_outside_the_ivory_stroke(self):
+        fill, border = "#242424", "#FFFFF0"
+        rows = menu_plate_rows(120, 72, 12, fill, border, MENU_CHROMA)
+        self.assertEqual(rows[0][0], MENU_CHROMA)
+        self.assertEqual(rows[0][-1], MENU_CHROMA)
+        self.assertEqual(rows[-1][0], MENU_CHROMA)
+        self.assertEqual(rows[-1][-1], MENU_CHROMA)
+        self.assertEqual(rows[1][1], MENU_CHROMA)
+        mid = len(rows[0]) // 2
+        self.assertEqual(rows[0][mid], border)
+        self.assertEqual(rows[len(rows) // 2][mid], fill)
+        self.assertNotEqual(rows[0][0], border)

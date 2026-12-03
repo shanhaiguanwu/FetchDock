@@ -20,6 +20,7 @@ from fetchdock import gui
 from fetchdock.downloader import DownloadTask
 from fetchdock.native_chrome import CAPTION_BUTTONS, HTCAPTION, WM_GETTITLEBARINFOEX, WM_NCHITTEST, _TITLEBARINFOEX
 from fetchdock.paths import APP_ROOT
+from fetchdock.caption_menu import CaptionMenu
 from fetchdock.ui_theme import PALETTES
 
 
@@ -170,6 +171,9 @@ def main():
             assert [label.cget("text") for label in app._menu_labels] == ["文件", "视图"]
             assert app._caption.cget("bg") == PALETTES["dark"][0]
             assert app._menu_labels[0].cget("fg") == PALETTES["dark"][1]
+            assert isinstance(app.file_menu, CaptionMenu)
+            assert app.file_menu.cget("background") == PALETTES["dark"][0]
+            assert app.file_menu.cget("foreground") == PALETTES["dark"][1]
             assert app.file_menu.entrycget(0, "label") == "恢复断点任务"
             assert "代理" in app.file_menu.entrycget(1, "label")
             view_labels = [app.view_menu.entrycget(i, "label") for i in range(6)]
@@ -240,6 +244,8 @@ def main():
             app.update()
             light_bg, light_fg = PALETTES["light"]
             assert app.cget("background") == app.segment_canvas.cget("background") == light_bg
+            assert app.file_menu.cget("background") == light_bg
+            assert app.file_menu.cget("foreground") == light_fg
             assert app.view_menu.entrycget(0, "label") == "切换到浅黑"
             assert app._caption.cget("bg") == light_bg
             assert app._menu_labels[0].cget("fg") == light_fg

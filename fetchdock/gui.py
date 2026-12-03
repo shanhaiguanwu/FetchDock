@@ -34,6 +34,7 @@ from .hls_downloader import HlsDownloader
 from .dash_downloader import DashDownloader
 from .video_downloader import VideoDownloader, is_video_url
 from .native_chrome import caption_row_height, paint as paint_native_chrome, set_caption_metrics
+from .caption_menu import CaptionMenu
 from .ui_theme import FONTS, PALETTES, THEME_LABELS, Scrollbar, TextPrompt, apply_theme
 from .transfer import normalize_item, redact_log
 from .app_version import VERSION
@@ -505,20 +506,30 @@ class DownloaderApp(tk.Tk):
                     activeborderwidth=0, font=FONTS["body"])
 
     def _popup_menu(self):
-        return tk.Menu(self, **self._menu_kwargs())
+        # Not tk.Menu: on Windows that popup is square and ignores these colors.
+        return CaptionMenu(self, **self._menu_kwargs())
 
     def _caption_label(self, text, menu):
         label = tk.Label(self._caption, text=text, bg=self._bg, fg=self._fg,
                          activebackground=self._fg, activeforeground=self._bg,
                          font=FONTS["body"], padx=12, pady=6, cursor="hand2", bd=0)
+        label._caption_menu = menu
         label.bind("<Button-1>", lambda e, m=menu, w=label: self._post_menu(m, w))
         label.bind("<Enter>", lambda e, w=label: w.configure(bg=self._fg, fg=self._bg))
-        label.bind("<Leave>", lambda e, w=label: w.configure(bg=self._bg, fg=self._fg))
+        label.bind("<Leave>", lambda e, w=label: self._restore_menu_label(w))
         label.pack(side="left")
         self._menu_labels.append(label)
         return label
 
+    def _restore_menu_label(self, label):
+        menu = getattr(label, "_caption_menu", None)
+        if menu is not None and menu.posted and getattr(menu, "_anchor", None) is label:
+            label.configure(bg=self._fg, fg=self._bg)
+            return
+        label.configure(bg=self._bg, fg=self._fg)
+
     def _post_menu(self, menu, widget):
+        menu._anchor = widget
         menu.tk_popup(widget.winfo_rootx(), widget.winfo_rooty() + widget.winfo_height())
 
     def _build_menus(self):
@@ -1126,6 +1137,10 @@ class DownloaderApp(tk.Tk):
                 menu.configure(**{key: colors[key] for key in (
                     "background", "foreground", "activebackground", "activeforeground",
                     "disabledforeground")})
+        posted = getattr(self, "_posted_caption_menu", None)
+        anchor = getattr(posted, "_anchor", None) if posted is not None and posted.posted else None
+        if anchor is not None:
+            anchor.configure(bg=self._fg, fg=self._bg)
         self._paint_chrome()
         self.segment_canvas.configure(background=self._bg)
         self.log_text.configure(background=self._bg, foreground=self._fg, highlightbackground=self._fg,
