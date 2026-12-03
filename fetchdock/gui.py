@@ -13,6 +13,7 @@ tkinter 中文图形界面（黑白下载工作台）
 仅使用标准库 tkinter / threading / queue。
 """
 
+import ctypes
 import json
 import os
 import queue
@@ -33,7 +34,7 @@ from .downloader import (DownloadTask, make_command_refresh, http_open,
 from .hls_downloader import HlsDownloader
 from .dash_downloader import DashDownloader
 from .video_downloader import VideoDownloader, is_video_url
-from .ui_theme import FONTS, PALETTES, THEME_LABELS, Scrollbar, TextPrompt, apply_theme
+from .ui_theme import FONTS, PALETTES, THEME_LABELS, Scrollbar, TextPrompt, _titlebar, apply_theme
 from .transfer import normalize_item, redact_log
 from .app_version import VERSION
 from .paths import APP_ROOT
@@ -143,6 +144,24 @@ def without_native_caption(style):
     return int(style) & 0xFFFFFFFF & ~0x00C00000
 
 
+# WM_NCLBUTTONDOWN / HTCAPTION: the system move loop. Tk geometry moves leave a trail.
+WM_NCLBUTTONDOWN = 0x00A1
+HTCAPTION = 2
+WM_NCCALCSIZE = 0x0083
+
+
+class _RECT(ctypes.Structure):
+    _fields_ = [("left", ctypes.c_long), ("top", ctypes.c_long),
+                ("right", ctypes.c_long), ("bottom", ctypes.c_long)]
+
+
+def restored_client_top(proposed_top, default_top, zoomed):
+    """Restored windows keep the client flush with the top. Zoomed windows keep the frame inset."""
+    if zoomed:
+        return default_top
+    return proposed_top
+
+
 def progress_bar_rows(width, height, fraction, background, foreground, dashed=False):
     """One stadium, height px tall, radius half the height.
 
@@ -191,31 +210,140 @@ def progress_bar_rows(width, height, fraction, background, foreground, dashed=Fa
 
 
 def _clear_native_caption(hwnd):
-    """Clear the caption on a Tk wrapper HWND. Pointer-sized, so 64-bit handles survive."""
+    """Clear the caption and the white top band on a Tk wrapper HWND."""
     import ctypes
 
-    user32 = ctypes.WinDLL("user32", use_last_error=True)
-    get_long = getattr(user32, "GetWindowLongPtrW", None) or user32.GetWindowLongW
-    set_long = getattr(user32, "SetWindowLongPtrW", None) or user32.SetWindowLongW
+    user32 = _user32()
+    handle = ctypes.c_void_p(hwnd)
+    ctypes.set_last_error(0)
+    style = user32.GetWindowLongPtrW(handle, -16)  # GWL_STYLE
+    if style or not ctypes.get_last_error():
+        updated = without_native_caption(style)
+        if updated != style:
+            user32.SetWindowLongPtrW(handle, -16, updated)
+    _install_client_top(hwnd)
+    # SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED
+    user32.SetWindowPos(handle, None, 0, 0, 0, 0, 0x0037)
+
+
+_user32_dll = None
+# hwnd -> (callback, previous wndproc). The callback must stay alive.
+_frame_procs = {}
+
+
+def _user32():
+    """user32 with pointer-sized prototypes. Cached so the frame proc does not rebuild them."""
+    global _user32_dll
+    if _user32_dll is not None:
+        return _user32_dll
+    import ctypes
+
+    dll = ctypes.WinDLL("user32", use_last_error=True)
+    get_long = getattr(dll, "GetWindowLongPtrW", None) or dll.GetWindowLongW
+    set_long = getattr(dll, "SetWindowLongPtrW", None) or dll.SetWindowLongW
     get_long.argtypes = [ctypes.c_void_p, ctypes.c_int]
     get_long.restype = ctypes.c_ssize_t
     set_long.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_ssize_t]
     set_long.restype = ctypes.c_ssize_t
-    user32.SetWindowPos.argtypes = [
+    dll.GetWindowLongPtrW = get_long
+    dll.SetWindowLongPtrW = set_long
+    dll.SetWindowPos.argtypes = [
         ctypes.c_void_p, ctypes.c_void_p,
         ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_uint]
-    user32.SetWindowPos.restype = ctypes.c_int
+    dll.SetWindowPos.restype = ctypes.c_int
+    dll.CallWindowProcW.argtypes = [
+        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint, ctypes.c_ssize_t, ctypes.c_ssize_t]
+    dll.CallWindowProcW.restype = ctypes.c_ssize_t
+    dll.DefWindowProcW.argtypes = [
+        ctypes.c_void_p, ctypes.c_uint, ctypes.c_ssize_t, ctypes.c_ssize_t]
+    dll.DefWindowProcW.restype = ctypes.c_ssize_t
+    dll.IsZoomed.argtypes = [ctypes.c_void_p]
+    dll.IsZoomed.restype = ctypes.c_int
+    dll.ReleaseCapture.argtypes = []
+    dll.ReleaseCapture.restype = ctypes.c_int
+    dll.SendMessageW.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_ssize_t, ctypes.c_ssize_t]
+    dll.SendMessageW.restype = ctypes.c_ssize_t
+    _user32_dll = dll
+    return dll
+
+
+def _hwnd_key(hwnd):
+    import ctypes
+    bits = ctypes.sizeof(ctypes.c_void_p) * 8
+    return int(hwnd) & ((1 << bits) - 1)
+
+
+def _install_client_top(hwnd):
+    """Extend the client over the top frame so the white band is not drawn above the bar."""
+    import ctypes
+
+    key = _hwnd_key(hwnd)
+    if key in _frame_procs:
+        return
+    user32 = _user32()
+    previous = _hwnd_key(user32.GetWindowLongPtrW(ctypes.c_void_p(hwnd), -4))  # GWLP_WNDPROC
+    if not previous:
+        return
+    callback = ctypes.WINFUNCTYPE(
+        ctypes.c_ssize_t, ctypes.c_void_p, ctypes.c_uint, ctypes.c_ssize_t, ctypes.c_ssize_t
+    )(_on_frame_message)
+    address = ctypes.cast(callback, ctypes.c_void_p).value
+    if not address:
+        return
+    _frame_procs[key] = (callback, previous)
+    user32.SetWindowLongPtrW(ctypes.c_void_p(hwnd), -4, address)
+
+
+def _on_frame_message(hwnd, msg, wparam, lparam):
+    try:
+        return _adjust_frame(hwnd, msg, wparam, lparam)
+    except Exception:
+        return _call_previous_frame(hwnd, msg, wparam, lparam)
+
+
+def _adjust_frame(hwnd, msg, wparam, lparam):
+    import ctypes
+
+    if msg == WM_NCCALCSIZE and wparam and lparam:
+        user32 = _user32()
+        # The first field of NCCALCSIZE_PARAMS is the window rect, then the client rect.
+        rect = _RECT.from_address(_hwnd_key(lparam))
+        proposed_top = rect.top
+        _call_previous_frame(hwnd, msg, wparam, lparam)
+        rect.top = restored_client_top(
+            proposed_top, rect.top, bool(user32.IsZoomed(ctypes.c_void_p(hwnd))))
+        return 0
+    return _call_previous_frame(hwnd, msg, wparam, lparam)
+
+
+def _call_previous_frame(hwnd, msg, wparam, lparam):
+    import ctypes
+
+    user32 = _user32()
+    previous = _frame_procs.get(_hwnd_key(hwnd), (None, None))[1]
     handle = ctypes.c_void_p(hwnd)
-    ctypes.set_last_error(0)
-    style = get_long(handle, -16)  # GWL_STYLE
-    if not style and ctypes.get_last_error():
-        return
-    updated = without_native_caption(style)
-    if updated == style:
-        return
-    set_long(handle, -16, updated)
-    # SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED
-    user32.SetWindowPos(handle, None, 0, 0, 0, 0, 0x0037)
+    if previous:
+        return user32.CallWindowProcW(ctypes.c_void_p(previous), handle, msg, wparam, lparam)
+    return user32.DefWindowProcW(handle, msg, wparam, lparam)
+
+
+def _native_drag(app):
+    """Move with the system loop. Per-pixel geometry leaves a ghost of the window."""
+    import ctypes
+
+    try:
+        hwnd = int(app.wm_frame(), 0)
+    except (tk.TclError, ValueError, AttributeError):
+        return False
+    if not hwnd:
+        return False
+    try:
+        user32 = _user32()
+        user32.ReleaseCapture()
+        user32.SendMessageW(ctypes.c_void_p(hwnd), WM_NCLBUTTONDOWN, HTCAPTION, 0)
+    except (OSError, AttributeError):
+        return False
+    return True
 
 
 class _PendingTask:
@@ -838,9 +966,18 @@ class DownloaderApp(tk.Tk):
         self._import_resume_meta()
 
     def _begin_drag(self, event):
+        if os.name == "nt":
+            # Drop any geometry drag before the system move, or motion events trail the window.
+            self._drag_origin = None
+            if _native_drag(self):
+                self._rebuild_glyphs()
+                return "break"
         self._drag_origin = (event.x_root, event.y_root, self.winfo_x(), self.winfo_y())
 
     def _drag_window(self, event):
+        # Windows motion is the system move. Geometry here repaints a trail.
+        if os.name == "nt" and not getattr(self, "_drag_origin", None):
+            return
         origin = getattr(self, "_drag_origin", None)
         if not origin:
             return
@@ -900,6 +1037,7 @@ class DownloaderApp(tk.Tk):
                 _clear_native_caption(hwnd)
             except (OSError, AttributeError):
                 return
+            _titlebar(self, self.theme_mode)
 
     def _tree_scrolled(self, scrollbar):
         def scrolled(*args):
