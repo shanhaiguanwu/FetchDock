@@ -4,6 +4,13 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $env:PYTHONIOENCODING = 'utf-8'
+$signingThumbprint = [Environment]::GetEnvironmentVariable('FETCHDOCK_SIGNING_THUMBPRINT', 'User')
+if ($signingThumbprint) {
+    if ($signingThumbprint -notmatch '^[0-9a-fA-F]{40}$') {
+        throw 'FETCHDOCK_SIGNING_THUMBPRINT must be a 40-digit certificate thumbprint'
+    }
+    $signingCertificate = Get-Item -LiteralPath "Cert:\CurrentUser\My\$signingThumbprint"
+}
 $projectRoot = Split-Path $PSScriptRoot -Parent
 Set-Location -LiteralPath $projectRoot
 $version = (Get-Content -LiteralPath 'package.json' -Raw -Encoding UTF8 | ConvertFrom-Json).version
@@ -18,6 +25,12 @@ if ($LASTEXITCODE -ne 0 -or $lockVersions.Count -ne 2 -or
 & $Python -m PyInstaller --noconfirm --clean --distpath .publish\dist --workpath .publish\work release\FetchDock.spec
 if ($LASTEXITCODE -ne 0) { throw 'PyInstaller failed' }
 $stage = Join-Path $projectRoot '.publish\dist\FetchDock'
+if ($signingThumbprint) {
+    $exe = Join-Path $stage 'FetchDock.exe'
+    $signature = Set-AuthenticodeSignature -LiteralPath $exe -Certificate $signingCertificate -HashAlgorithm SHA256
+    if ($signature.Status -ne 'Valid') { throw "FetchDock.exe signature validation failed: $($signature.StatusMessage)" }
+    Write-Output "Signed FetchDock.exe with $($signingCertificate.Subject)"
+}
 Copy-Item -LiteralPath 'browser_ext' -Destination $stage -Recurse -Force
 & $Python release/pack_tls_backend.py (Join-Path $stage 'tls-backend.zip')
 if ($LASTEXITCODE -ne 0) { throw 'TLS backend packaging failed' }

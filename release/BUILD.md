@@ -9,6 +9,8 @@
 
 安装包和便携 ZIP 生成到 `.publish/artifacts/`。PyInstaller 生成单一目录中的 GUI 和控制台原生宿主，二者共享依赖；安装程序按当前用户安装，不需要管理员权限。
 
+将当前用户的 `FETCHDOCK_SIGNING_THUMBPRINT` 环境变量设为 `Cert:\CurrentUser\My` 中受信任的代码签名证书指纹后，每次构建都会在生成安装包和便携 ZIP 之前签名并验证 `FetchDock.exe`。未配置该变量时，构建生成未签名的程序。
+
 ## 测试打包结果
 
 执行 `node tests/format_test.cjs` 生成媒体样本，终端输出对应的 `.hallmark/formats-*/` 目录。执行 `python release/test_package.py .publish/dist/FetchDock <媒体样本目录>`，将第二个路径换成该次运行的 `media/` 路径。测试使用隔离用户设置和本机 HTTP 服务，临时注册原生宿主后恢复原注册。需要验证正式安装或卸载注册时，使用独立 Windows 账户或虚拟机。
