@@ -13,7 +13,6 @@ tkinter 中文图形界面（黑白下载工作台）
 仅使用标准库 tkinter / threading / queue。
 """
 
-import ctypes
 import json
 import os
 import queue
@@ -34,7 +33,8 @@ from .downloader import (DownloadTask, make_command_refresh, http_open,
 from .hls_downloader import HlsDownloader
 from .dash_downloader import DashDownloader
 from .video_downloader import VideoDownloader, is_video_url
-from .ui_theme import FONTS, PALETTES, THEME_LABELS, Scrollbar, TextPrompt, _titlebar, apply_theme
+from .native_chrome import paint as paint_native_chrome
+from .ui_theme import FONTS, PALETTES, THEME_LABELS, Scrollbar, TextPrompt, apply_theme
 from .transfer import normalize_item, redact_log
 from .app_version import VERSION
 from .paths import APP_ROOT
@@ -144,33 +144,6 @@ def without_native_caption(style):
     return int(style) & 0xFFFFFFFF & ~0x00C00000
 
 
-# WM_NCLBUTTONDOWN / HTCAPTION: the system move loop. Tk geometry moves leave a trail.
-WM_NCLBUTTONDOWN = 0x00A1
-HTCAPTION = 2
-WM_NCCALCSIZE = 0x0083
-
-
-class _RECT(ctypes.Structure):
-    _fields_ = [("left", ctypes.c_long), ("top", ctypes.c_long),
-                ("right", ctypes.c_long), ("bottom", ctypes.c_long)]
-
-
-class _POINT(ctypes.Structure):
-    _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
-
-
-def caption_drag_lparam(x, y):
-    """Screen point packed into the lParam of a non-client button message."""
-    return ((int(y) & 0xFFFF) << 16) | (int(x) & 0xFFFF)
-
-
-def restored_client_top(proposed_top, default_top, zoomed):
-    """Restored windows keep the client flush with the top. Zoomed windows keep the frame inset."""
-    if zoomed:
-        return default_top
-    return proposed_top
-
-
 def progress_bar_rows(width, height, fraction, background, foreground, dashed=False):
     """One stadium, height px tall, radius half the height.
 
@@ -216,150 +189,6 @@ def progress_bar_rows(width, height, fraction, background, foreground, dashed=Fa
                 row.append(background)
         rows.append(row)
     return rows
-
-
-def _clear_native_caption(hwnd):
-    """Clear the caption and the white top band on a Tk wrapper HWND."""
-    import ctypes
-
-    user32 = _user32()
-    handle = ctypes.c_void_p(hwnd)
-    ctypes.set_last_error(0)
-    style = user32.GetWindowLongPtrW(handle, -16)  # GWL_STYLE
-    if style or not ctypes.get_last_error():
-        updated = without_native_caption(style)
-        if updated != style:
-            user32.SetWindowLongPtrW(handle, -16, updated)
-    _install_client_top(hwnd)
-    # SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED
-    user32.SetWindowPos(handle, None, 0, 0, 0, 0, 0x0037)
-
-
-_user32_dll = None
-# hwnd -> (callback, previous wndproc). The callback must stay alive.
-_frame_procs = {}
-
-
-def _user32():
-    """user32 with pointer-sized prototypes. Cached so the frame proc does not rebuild them."""
-    global _user32_dll
-    if _user32_dll is not None:
-        return _user32_dll
-    import ctypes
-
-    dll = ctypes.WinDLL("user32", use_last_error=True)
-    get_long = getattr(dll, "GetWindowLongPtrW", None) or dll.GetWindowLongW
-    set_long = getattr(dll, "SetWindowLongPtrW", None) or dll.SetWindowLongW
-    get_long.argtypes = [ctypes.c_void_p, ctypes.c_int]
-    get_long.restype = ctypes.c_ssize_t
-    set_long.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_ssize_t]
-    set_long.restype = ctypes.c_ssize_t
-    dll.GetWindowLongPtrW = get_long
-    dll.SetWindowLongPtrW = set_long
-    dll.SetWindowPos.argtypes = [
-        ctypes.c_void_p, ctypes.c_void_p,
-        ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_uint]
-    dll.SetWindowPos.restype = ctypes.c_int
-    dll.CallWindowProcW.argtypes = [
-        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint, ctypes.c_ssize_t, ctypes.c_ssize_t]
-    dll.CallWindowProcW.restype = ctypes.c_ssize_t
-    dll.DefWindowProcW.argtypes = [
-        ctypes.c_void_p, ctypes.c_uint, ctypes.c_ssize_t, ctypes.c_ssize_t]
-    dll.DefWindowProcW.restype = ctypes.c_ssize_t
-    dll.IsZoomed.argtypes = [ctypes.c_void_p]
-    dll.IsZoomed.restype = ctypes.c_int
-    dll.ReleaseCapture.argtypes = []
-    dll.ReleaseCapture.restype = ctypes.c_int
-    dll.GetCursorPos.argtypes = [ctypes.POINTER(_POINT)]
-    dll.GetCursorPos.restype = ctypes.c_int
-    # Post, never Send: SendMessage runs the move loop inside the Tk click and aborts.
-    dll.PostMessageW.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_ssize_t, ctypes.c_ssize_t]
-    dll.PostMessageW.restype = ctypes.c_int
-    _user32_dll = dll
-    return dll
-
-
-def _hwnd_key(hwnd):
-    import ctypes
-    bits = ctypes.sizeof(ctypes.c_void_p) * 8
-    return int(hwnd) & ((1 << bits) - 1)
-
-
-def _install_client_top(hwnd):
-    """Extend the client over the top frame so the white band is not drawn above the bar."""
-    import ctypes
-
-    key = _hwnd_key(hwnd)
-    if key in _frame_procs:
-        return
-    user32 = _user32()
-    previous = _hwnd_key(user32.GetWindowLongPtrW(ctypes.c_void_p(hwnd), -4))  # GWLP_WNDPROC
-    if not previous:
-        return
-    callback = ctypes.WINFUNCTYPE(
-        ctypes.c_ssize_t, ctypes.c_void_p, ctypes.c_uint, ctypes.c_ssize_t, ctypes.c_ssize_t
-    )(_on_frame_message)
-    address = ctypes.cast(callback, ctypes.c_void_p).value
-    if not address:
-        return
-    _frame_procs[key] = (callback, previous)
-    user32.SetWindowLongPtrW(ctypes.c_void_p(hwnd), -4, address)
-
-
-def _on_frame_message(hwnd, msg, wparam, lparam):
-    try:
-        return _adjust_frame(hwnd, msg, wparam, lparam)
-    except Exception:
-        return _call_previous_frame(hwnd, msg, wparam, lparam)
-
-
-def _adjust_frame(hwnd, msg, wparam, lparam):
-    import ctypes
-
-    if msg == WM_NCCALCSIZE and wparam and lparam:
-        user32 = _user32()
-        # The first field of NCCALCSIZE_PARAMS is the window rect, then the client rect.
-        rect = _RECT.from_address(_hwnd_key(lparam))
-        proposed_top = rect.top
-        _call_previous_frame(hwnd, msg, wparam, lparam)
-        rect.top = restored_client_top(
-            proposed_top, rect.top, bool(user32.IsZoomed(ctypes.c_void_p(hwnd))))
-        return 0
-    return _call_previous_frame(hwnd, msg, wparam, lparam)
-
-
-def _call_previous_frame(hwnd, msg, wparam, lparam):
-    import ctypes
-
-    user32 = _user32()
-    previous = _frame_procs.get(_hwnd_key(hwnd), (None, None))[1]
-    handle = ctypes.c_void_p(hwnd)
-    if previous:
-        return user32.CallWindowProcW(ctypes.c_void_p(previous), handle, msg, wparam, lparam)
-    return user32.DefWindowProcW(handle, msg, wparam, lparam)
-
-
-def _native_drag(app):
-    """Queue a system move. It must not run inside this Tk click handler."""
-    import ctypes
-
-    try:
-        hwnd = int(app.wm_frame(), 0)
-    except (tk.TclError, ValueError, AttributeError):
-        return False
-    if not hwnd:
-        return False
-    try:
-        user32 = _user32()
-        user32.ReleaseCapture()
-        point = _POINT()
-        if not user32.GetCursorPos(ctypes.byref(point)):
-            return False
-        return bool(user32.PostMessageW(
-            ctypes.c_void_p(hwnd), WM_NCLBUTTONDOWN, HTCAPTION,
-            caption_drag_lparam(point.x, point.y)))
-    except (OSError, AttributeError):
-        return False
 
 
 class _PendingTask:
@@ -460,13 +289,10 @@ class DownloaderApp(tk.Tk):
         self._glyph_holders = []
         self._status_dots = []
         self.columnconfigure(0, weight=1)
-        self.rowconfigure(2, weight=1)
+        self.rowconfigure(0, weight=1)
 
-        self._build_titlebar()
-        self._menu_rule = tk.Frame(self, height=1, bg=self._fg, bd=0, highlightthickness=0)
-        self._menu_rule.grid(row=1, column=0, sticky="ew")
         content = ttk.Frame(self, padding=(20, 12, 20, 12))
-        content.grid(row=2, column=0, sticky="nsew")
+        content.grid(row=0, column=0, sticky="nsew")
         content.columnconfigure(0, weight=1)
         content.rowconfigure(1, weight=1)
         content.rowconfigure(0, minsize=176)
@@ -482,60 +308,10 @@ class DownloaderApp(tk.Tk):
         self._build_menus()
         self._rebuild_glyphs()
         self._refresh_copy_button()
-        self.bind_all("<Button-1>", self._maybe_close_menu, add="+")
-        self.bind_all("<Escape>", self._on_escape, add="+")
         self._update_progress(time.time())
         self.after_idle(self.url_entry.focus_set)
-        self._caption_job = None
-        if os.name == "nt":
-            # Tk builds the wrapper, caption included, when the window is mapped.
-            self.bind("<Map>", self._drop_native_caption, add="+")
-            self.after_idle(self._drop_native_caption)
-
-    def _build_titlebar(self):
-        bar = tk.Frame(self, height=40, bg=self._bg, highlightthickness=0, bd=0)
-        bar.pack_propagate(False)
-        bar.grid(row=0, column=0, sticky="ew")
-        self.titlebar = bar
-        left = tk.Frame(bar, bg=self._bg, highlightthickness=0, bd=0)
-        left.pack(side="left", fill="y", padx=(12, 0))
-        self._title_left = left
-        self._mark = ttk.Label(left)
-        self._mark.pack(side="left", pady=12)
-        if getattr(self, "_app_icon", None) is not None:
-            self._mark_image = self._app_icon.subsample(max(1, self._app_icon.width() // 16))
-            self._mark.configure(image=self._mark_image)
-        self._back = self._chrome_glyph(left, "back", "后退", (16, 0))
-        self._forward = self._chrome_glyph(left, "forward", "前进", (10, 0))
-        menus = tk.Frame(left, bg=self._bg, highlightthickness=0, bd=0)
-        menus.pack(side="left", padx=(16, 0))
-        self._menu_buttons = {}
-        for name in ("文件", "编辑", "视图", "帮助"):
-            label = ttk.Label(menus, text=name, cursor="hand2")
-            label.pack(side="left", padx=(0, 16), pady=10)
-            label.bind("<Button-1>", lambda e, n=name, w=label: self._toggle_menu(n, w))
-            self._menu_buttons[name] = label
-        right = tk.Frame(bar, bg=self._bg, highlightthickness=0, bd=0)
-        right.pack(side="right", fill="y", padx=(0, 8))
-        self._title_right = right
-        self._close_glyph = self._chrome_glyph(right, "close", "关闭窗口", (0, 0), "right", self._on_close)
-        self._zoom_glyph = self._chrome_glyph(right, "max", "最大化或还原", (0, 14), "right", self._toggle_zoom)
-        self._min_glyph = self._chrome_glyph(right, "min", "最小化", (0, 14), "right", self.iconify)
-        for widget in (bar, left, right, self._mark):
-            widget.bind("<ButtonPress-1>", self._begin_drag)
-            widget.bind("<B1-Motion>", self._drag_window)
-            widget.bind("<ButtonRelease-1>", lambda e: setattr(self, "_drag_origin", None))
-
-    def _chrome_glyph(self, parent, kind, tip, padx, side="left", command=None):
-        canvas = tk.Canvas(parent, width=16, height=16, highlightthickness=0, bd=0, bg=self._bg)
-        canvas.pack(side=side, padx=padx, pady=12)
-        canvas._glyph = kind
-        canvas.bind("<Enter>", lambda e, w=canvas, text=tip: self._show_tip(w, text))
-        canvas.bind("<Leave>", lambda e: self._hide_tip())
-        if command is not None:
-            canvas.bind("<Button-1>", lambda e, fn=command: fn())
-        self._glyph_holders.append(canvas)
-        return canvas
+        self.bind("<Map>", self._paint_chrome, add="+")
+        self.after_idle(self._paint_chrome)
 
     def _build_new_card(self, top):
         card = ttk.Frame(top, style="Card.TFrame", padding=12)
@@ -718,18 +494,53 @@ class DownloaderApp(tk.Tk):
         self.log_text.pack(side="left", fill="both", expand=True)
         log_vsb.pack(side="right", fill="y")
 
+    def _menu_kwargs(self):
+        return dict(tearoff=0, background=self._bg, foreground=self._fg,
+                    activebackground=self._fg, activeforeground=self._bg,
+                    disabledforeground=self._fg, relief="flat", bd=0,
+                    activeborderwidth=0, font=FONTS["body"])
+
     def _build_menus(self):
-        self.file_menu = self._menu_shell(280)
-        inner = self.file_menu._inner
-        ttk.Button(inner, text="恢复断点任务", command=self._import_from_menu).pack(anchor="w", fill="x")
-        self.advanced_button = ttk.Button(inner, text="+  代理与自动续链", command=self._toggle_advanced)
-        self.advanced_button.pack(anchor="w", fill="x", pady=(4, 0))
-        self.advanced_panel = ttk.Frame(inner)
-        ttk.Label(self.advanced_panel, text="代理（可选）").pack(anchor="w", pady=(8, 0))
+        colors = self._menu_kwargs()
+        bar = tk.Menu(self, **colors)
+        self.file_menu = tk.Menu(bar, **colors, postcommand=self._paint_chrome)
+        self.file_menu.add_command(label="恢复断点任务", command=self._import_resume_meta)
+        self.file_menu.add_command(label="+  代理与自动续链", command=self._toggle_advanced)
+        self.edit_menu = tk.Menu(bar, **colors)
+        self.view_menu = tk.Menu(bar, **colors, postcommand=self._paint_chrome)
+        self.theme_label = tk.StringVar(value=self._theme_button_text())
+        self.view_menu.add_command(label=self.theme_label.get(), command=self._toggle_theme)
+        self.bridge_var = tk.BooleanVar(value=bool(self._cfg.get("browser_bridge", True)))
+        self.view_menu.add_checkbutton(label="浏览器增强", variable=self.bridge_var,
+                                       command=self._on_bridge_toggle)
+        self.bridge_status_var = tk.StringVar(value="未启动")
+        self.view_menu.add_command(label="未启动", state="disabled")
+        self.view_menu.add_command(label="安装说明", command=self._show_bridge_help)
+        self.tls_var = tk.BooleanVar(value=bool(self._cfg.get("tls_impersonate", False)))
+        self.view_menu.add_checkbutton(label="TLS 指纹伪装", variable=self.tls_var,
+                                       command=self._on_tls_toggle)
+        self.tls_status_var = tk.StringVar(value="")
+        self.view_menu.add_command(label="", state="disabled")
+        self.bridge_status_var.trace_add("write", lambda *_: self._sync_menu_status())
+        self.tls_status_var.trace_add("write", lambda *_: self._sync_menu_status())
+        self.help_menu = tk.Menu(bar, **colors, postcommand=self._paint_chrome)
+        if getattr(sys, "frozen", False):
+            self.update_status = tk.StringVar(value="%s · 自动更新已开启" % VERSION)
+            self.help_menu.add_command(label=self.update_status.get(), state="disabled")
+            self.help_menu.add_command(label="检查更新", command=self._check_updates)
+            self.help_menu.add_command(label="更新凭据", command=self._set_update_token)
+            self.update_status.trace_add("write", lambda *_: self._sync_menu_status())
+        self._proxy_window = tk.Toplevel(self)
+        self._proxy_window.title("代理与自动续链")
+        self._proxy_window.configure(bg=self._bg)
+        self._proxy_window.withdraw()
+        self._proxy_window.protocol("WM_DELETE_WINDOW", self._hide_advanced)
+        self.advanced_panel = ttk.Frame(self._proxy_window, padding=12)
+        ttk.Label(self.advanced_panel, text="代理（可选）").pack(anchor="w")
         self.proxy_var = tk.StringVar(value=str(self._cfg.get("proxy", "")))
-        ttk.Entry(self.advanced_panel, textvariable=self.proxy_var).pack(fill="x", pady=(4, 2))
+        ttk.Entry(self.advanced_panel, textvariable=self.proxy_var, width=36).pack(fill="x", pady=(4, 2))
         self.proxy_hint_var = tk.StringVar(value="")
-        ttk.Label(self.advanced_panel, textvariable=self.proxy_hint_var, wraplength=250,
+        ttk.Label(self.advanced_panel, textvariable=self.proxy_hint_var, wraplength=280,
                   style="Small.TLabel").pack(anchor="w")
         self.proxy_var.trace_add("write", self._on_proxy_change)
         ttk.Label(self.advanced_panel, text="续链命令（可选）").pack(anchor="w", pady=(8, 0))
@@ -737,65 +548,35 @@ class DownloaderApp(tk.Tk):
         self._refresh_command = self.refresh_cmd_var.get()
         self.refresh_cmd_var.trace_add("write", lambda *_: setattr(
             self, "_refresh_command", self.refresh_cmd_var.get().strip()))
-        ttk.Entry(self.advanced_panel, textvariable=self.refresh_cmd_var).pack(fill="x", pady=(4, 2))
+        ttk.Entry(self.advanced_panel, textvariable=self.refresh_cmd_var, width=36).pack(fill="x", pady=(4, 2))
         self._text_link(self.advanced_panel, "续链说明", self._show_refresh_help).pack(anchor="w", pady=(2, 0))
+        for name, menu in (("文件", self.file_menu), ("编辑", self.edit_menu),
+                           ("视图", self.view_menu), ("帮助", self.help_menu)):
+            bar.add_cascade(label=name, menu=menu)
+        self.menubar = bar
+        self.configure(menu=bar)
 
-        self.edit_menu = self._menu_shell(160)
-        ttk.Frame(self.edit_menu._inner, height=8).pack()
+    def _paint_chrome(self, _event=None):
+        try:
+            if not self.winfo_exists():
+                return
+        except tk.TclError:
+            return
+        paint_native_chrome(self, getattr(self, "menubar", None), self.theme_mode)
 
-        self.view_menu = self._menu_shell(320)
-        view = self.view_menu._inner
-        self.theme_label = tk.StringVar(value=self._theme_button_text())
-        ttk.Button(view, textvariable=self.theme_label, command=self._toggle_theme).pack(anchor="w", fill="x")
-        self.bridge_var = tk.BooleanVar(value=bool(self._cfg.get("browser_bridge", True)))
-        ttk.Checkbutton(view, text="浏览器增强", variable=self.bridge_var,
-                        command=self._on_bridge_toggle).pack(anchor="w", pady=(8, 0))
-        self.bridge_status_var = tk.StringVar(value="未启动")
-        self._status_row(view, self.bridge_status_var)
-        self._text_link(view, "安装说明", self._show_bridge_help).pack(anchor="w", padx=(22, 0), pady=(2, 0))
-        self.tls_var = tk.BooleanVar(value=bool(self._cfg.get("tls_impersonate", False)))
-        ttk.Checkbutton(view, text="TLS 指纹伪装", variable=self.tls_var,
-                        command=self._on_tls_toggle).pack(anchor="w", pady=(8, 0))
-        self.tls_status_var = tk.StringVar(value="")
-        self._status_row(view, self.tls_status_var)
-        self.bridge_status_var.trace_add("write", lambda *_: self._sync_dots())
-        self.tls_status_var.trace_add("write", lambda *_: self._sync_dots())
-
-        self.help_menu = self._menu_shell(320)
-        if getattr(sys, "frozen", False):
-            self.update_status = tk.StringVar(value="%s · 自动更新已开启" % VERSION)
-            ttk.Label(self.help_menu._inner, textvariable=self.update_status,
-                      style="Small.TLabel", wraplength=290).pack(anchor="w")
-            ttk.Button(self.help_menu._inner, text="检查更新",
-                       command=self._check_updates).pack(anchor="w", fill="x", pady=(8, 0))
-            ttk.Button(self.help_menu._inner, text="更新凭据",
-                       command=self._set_update_token).pack(anchor="w", fill="x", pady=(4, 0))
-        else:
-            ttk.Frame(self.help_menu._inner, height=8).pack()
-        self._menus = {"文件": self.file_menu, "编辑": self.edit_menu,
-                       "视图": self.view_menu, "帮助": self.help_menu}
-
-    def _menu_shell(self, width):
-        menu = tk.Toplevel(self)
-        menu.overrideredirect(True)
-        menu.withdraw()
-        shell = tk.Frame(menu, bg=self._fg, highlightthickness=0, bd=0)
-        shell.pack(fill="both", expand=True)
-        inner = ttk.Frame(shell, padding=8)
-        inner.pack(fill="both", expand=True, padx=1, pady=1)
-        menu._shell = shell
-        menu._inner = inner
-        menu._width = width
-        return menu
-
-    def _status_row(self, parent, variable):
-        row = ttk.Frame(parent)
-        row.pack(anchor="w", fill="x", padx=(16, 0))
-        dot = tk.Canvas(row, width=6, height=6, highlightthickness=0, bd=0, bg=self._bg)
-        dot.pack(side="left", padx=(0, 6), pady=6)
-        ttk.Label(row, textvariable=variable, style="Small.TLabel", wraplength=260,
-                  justify="left").pack(side="left", fill="x")
-        self._status_dots.append((dot, variable))
+    def _sync_menu_status(self):
+        def mark(text):
+            if text.startswith("已开启") or text.startswith("已启用"):
+                return "●  " + text
+            return text
+        try:
+            self.view_menu.entryconfigure(2, label=mark(self.bridge_status_var.get()))
+            self.view_menu.entryconfigure(5, label=mark(self.tls_status_var.get()))
+            if getattr(sys, "frozen", False) and hasattr(self, "update_status"):
+                self.help_menu.entryconfigure(0, label=self.update_status.get())
+        except tk.TclError:
+            return
+        self._paint_chrome()
 
     def _text_link(self, parent, text, command):
         label = ttk.Label(parent, text=text, cursor="hand2")
@@ -806,7 +587,6 @@ class DownloaderApp(tk.Tk):
         return label
 
     def _run_link(self, command):
-        self._close_menu()
         command()
 
     def _tip_bind(self, widget, text):
@@ -821,6 +601,10 @@ class DownloaderApp(tk.Tk):
         self.theme_mode = "light" if self.theme_mode == "dark" else "dark"
         apply_theme(self, self.theme_mode)
         self.theme_label.set(self._theme_button_text())
+        try:
+            self.view_menu.entryconfigure(0, label=self.theme_label.get())
+        except tk.TclError:
+            pass
         self._recolor()
         self._segment_snapshot = None
         self._update_segments(self._selected_task())
@@ -906,15 +690,29 @@ class DownloaderApp(tk.Tk):
         self._on_close()
         return True
 
-    def _toggle_advanced(self):
+    def _hide_advanced(self):
         if self.advanced_panel.winfo_manager():
             self.advanced_panel.pack_forget()
-            self.advanced_button.configure(text="+  代理与自动续链")
-        else:
-            self.advanced_panel.pack(fill="x", pady=(4, 0))
-            self.advanced_button.configure(text="−  收起高级设置")
-        if self._open_menu == "文件":
-            self._place_menu(self.file_menu, self._menu_buttons["文件"])
+        self._proxy_window.withdraw()
+        try:
+            self.file_menu.entryconfigure(1, label="+  代理与自动续链")
+        except tk.TclError:
+            pass
+
+    def _toggle_advanced(self):
+        if self.advanced_panel.winfo_manager():
+            self._hide_advanced()
+            return
+        self.advanced_panel.pack(fill="both", expand=True)
+        self._proxy_window.configure(bg=self._bg)
+        self._proxy_window.geometry("+%d+%d" % (self.winfo_rootx() + 24, self.winfo_rooty() + 48))
+        self._proxy_window.deiconify()
+        self._proxy_window.lift()
+        try:
+            self.file_menu.entryconfigure(1, label="−  收起高级设置")
+        except tk.TclError:
+            pass
+        self._paint_chrome()
 
     def _toggle_log(self):
         if self.log_panel.winfo_ismapped():
@@ -938,123 +736,6 @@ class DownloaderApp(tk.Tk):
             self._rate_group.pack(in_=self.new_card, anchor="w", pady=(8, 0))
         else:
             self._rate_group.pack(in_=self._path_row, side="left", padx=(8, 0))
-
-    def _toggle_menu(self, name, anchor):
-        if self._open_menu == name:
-            self._close_menu()
-            return
-        self._close_menu()
-        menu = self._menus[name]
-        self._open_menu = name
-        menu.deiconify()
-        self._place_menu(menu, anchor)
-        menu.lift()
-
-    def _place_menu(self, menu, anchor):
-        menu.update_idletasks()
-        x = anchor.winfo_rootx()
-        y = anchor.winfo_rooty() + anchor.winfo_height()
-        menu.geometry("%dx%d+%d+%d" % (menu._width, menu.winfo_reqheight(), x, y))
-
-    def _close_menu(self):
-        if self._open_menu is None:
-            return
-        self._menus[self._open_menu].withdraw()
-        self._open_menu = None
-        self._hide_tip()
-
-    def _maybe_close_menu(self, event):
-        if self._open_menu is None:
-            return
-        widget = event.widget
-        if widget in self._menu_buttons.values():
-            return
-        top = widget.winfo_toplevel()
-        if top == self._menus.get(self._open_menu):
-            return
-        self._close_menu()
-
-    def _on_escape(self, _event):
-        if self._open_menu is not None:
-            self._close_menu()
-            return "break"
-
-    def _import_from_menu(self):
-        self._close_menu()
-        self._import_resume_meta()
-
-    def _begin_drag(self, event):
-        if os.name == "nt":
-            # Drop any geometry drag before the system move, or motion events trail the window.
-            self._drag_origin = None
-            if _native_drag(self):
-                return "break"
-        self._drag_origin = (event.x_root, event.y_root, self.winfo_x(), self.winfo_y())
-
-    def _drag_window(self, event):
-        # Windows motion is the system move. Geometry here repaints a trail.
-        if os.name == "nt" and not getattr(self, "_drag_origin", None):
-            return
-        origin = getattr(self, "_drag_origin", None)
-        if not origin:
-            return
-        x0, y0, wx, wy = origin
-        self.geometry("+%d+%d" % (wx + event.x_root - x0, wy + event.y_root - y0))
-
-    def _toggle_zoom(self):
-        zoomed = self._is_zoomed()
-        if zoomed:
-            try:
-                self.state("normal")
-            except tk.TclError:
-                pass
-            try:
-                self.attributes("-zoomed", False)
-            except tk.TclError:
-                pass
-        else:
-            try:
-                self.state("zoomed")
-            except tk.TclError:
-                try:
-                    self.attributes("-zoomed", True)
-                except tk.TclError:
-                    pass
-        self._drop_native_caption()
-        self._rebuild_glyphs()
-
-    def _is_zoomed(self):
-        try:
-            if str(self.state()) == "zoomed":
-                return True
-        except tk.TclError:
-            pass
-        try:
-            return bool(self.attributes("-zoomed"))
-        except tk.TclError:
-            return False
-
-    def _drop_native_caption(self, _event=None):
-        """Schedule caption removal after Tk has created the wrapper window."""
-        if os.name != "nt" or self._caption_job:
-            return
-        self._caption_job = self.after_idle(self._strip_native_caption)
-
-    def _strip_native_caption(self):
-        """Remove the native title bar so the designed row is the only chrome."""
-        self._caption_job = None
-        try:
-            if not self.winfo_exists():
-                return
-            hwnd = int(self.wm_frame(), 0)
-        except (tk.TclError, ValueError):
-            return
-        if hwnd:
-            try:
-                _clear_native_caption(hwnd)
-            except (OSError, AttributeError):
-                return
-            _titlebar(self, self.theme_mode)
 
     def _tree_scrolled(self, scrollbar):
         def scrolled(*args):
@@ -1255,36 +936,21 @@ class DownloaderApp(tk.Tk):
         canvas.create_rectangle(1, 1, width - 2, bottom + 2, outline=self._fg, dash=(3, 2))
 
     def _rebuild_glyphs(self):
-        dim = self._mix(self._fg, self._bg, 0.45)
-        kinds = ("back", "forward", "min", "max", "restore", "close", "pause", "play",
-                 "cancel", "link", "folder", "file")
+        kinds = ("pause", "play", "cancel", "link", "folder", "file")
         for kind in kinds:
             self._glyphs[kind] = (
                 self._glyph_image(kind, self._fg, False),
                 self._glyph_image(kind, self._fg, True),
             )
-        self._glyphs["back-dim"] = self._glyph_image("back", dim, True)
-        self._glyphs["forward-dim"] = self._glyph_image("forward", dim, True)
-        zoomed = self._is_zoomed()
-        for canvas, kind in ((self._back, "back-dim"), (self._forward, "forward-dim"),
-                             (self._min_glyph, "min"), (self._close_glyph, "close"),
-                             (self._zoom_glyph, "restore" if zoomed else "max")):
-            self._paint_canvas_glyph(canvas, kind, dim if kind.endswith("-dim") else self._fg, kind.endswith("-dim"))
         file_image = self._glyphs["file"][0]
         self._dir_icon.configure(image=file_image)
         self._dir_icon._image = file_image
         self._apply_action_states(self._task_for_row(self._hover_item) if self._hover_item else self._selected_task())
-        for frame in (self.titlebar, self._title_left, self._title_right):
-            frame.configure(bg=self._bg)
-        for canvas in self._glyph_holders:
-            canvas.configure(bg=self._bg)
         self._row_actions.configure(bg=self._bg)
         if getattr(self, "_tip", None) is not None:
             self._tip.configure(bg=self._fg)
             self._tip_label.configure(bg=self._bg, fg=self._fg)
-        for menu in getattr(self, "_menus", {}).values():
-            menu._shell.configure(bg=self._fg)
-        self._sync_dots()
+        self._sync_menu_status()
 
     def _paint_canvas_glyph(self, canvas, kind, color, dashed):
         image = self._glyphs.get(kind)
@@ -1390,12 +1056,7 @@ class DownloaderApp(tk.Tk):
         return "#%02x%02x%02x" % (channel(1), channel(3), channel(5))
 
     def _sync_dots(self):
-        for canvas, variable in self._status_dots:
-            canvas.configure(bg=self._bg)
-            canvas.delete("all")
-            text = variable.get()
-            if text.startswith("已开启") or text.startswith("已启用"):
-                canvas.create_oval(0, 0, 6, 6, fill=self._fg, outline=self._fg)
+        self._sync_menu_status()
 
     def _show_tip(self, widget, text):
         if getattr(self, "_tip", None) is None:
@@ -1422,7 +1083,16 @@ class DownloaderApp(tk.Tk):
 
     def _recolor(self):
         self._bg, self._fg = PALETTES[self.theme_mode]
-        self._menu_rule.configure(bg=self._fg)
+        if getattr(self, "_proxy_window", None) is not None:
+            self._proxy_window.configure(bg=self._bg)
+        colors = self._menu_kwargs()
+        for menu in (getattr(self, "menubar", None), self.file_menu, self.edit_menu,
+                     self.view_menu, self.help_menu):
+            if menu is not None:
+                menu.configure(**{key: colors[key] for key in (
+                    "background", "foreground", "activebackground", "activeforeground",
+                    "disabledforeground")})
+        self._paint_chrome()
         self.segment_canvas.configure(background=self._bg)
         self.log_text.configure(background=self._bg, foreground=self._fg, highlightbackground=self._fg,
                                 highlightcolor=self._fg, selectbackground=self._fg, selectforeground=self._bg)

@@ -120,11 +120,13 @@ def main():
             assert app._app_icon.width() == 256, "Application icon was not loaded"
             assert app.theme_mode == "dark"
             assert app.cget("background") == PALETTES["dark"][0]
-            assert app._menu_rule.winfo_ismapped()
-            assert app._menu_rule.winfo_height() == 1
-            assert app._menu_rule.cget("bg") == PALETTES["dark"][1]
-            assert app._menu_rule.winfo_y() == app.titlebar.winfo_height()
-            assert app._menu_rule.winfo_width() == app.winfo_width()
+            assert app.title() == "FetchDock"
+            assert not hasattr(app, "titlebar")
+            bar = app.nametowidget(app.cget("menu"))
+            assert [bar.entrycget(i, "label") for i in range(4)] == ["文件", "编辑", "视图", "帮助"]
+            assert app.file_menu.entrycget(0, "label") == "恢复断点任务"
+            assert "代理" in app.file_menu.entrycget(1, "label")
+            assert "切换到" in app.view_menu.entrycget(0, "label")
             assert app.log_panel.winfo_ismapped(), "Log starts expanded"
             assert app.pause_button.instate(["disabled"])
             assert app.resume_button.instate(["disabled"])
@@ -186,7 +188,9 @@ def main():
             app.update()
             light_bg, light_fg = PALETTES["light"]
             assert app.cget("background") == app.segment_canvas.cget("background") == light_bg
-            assert app._menu_rule.cget("bg") == light_fg
+            assert app.view_menu.entrycget(0, "label") == "切换到浅黑"
+            assert str(app.menubar.cget("background")) == light_bg
+            assert str(app.menubar.cget("foreground")) == light_fg
             assert app.log_text.cget("foreground") == light_fg
             assert app.segment_canvas.cget("background") == light_bg
             assert app.tree.selection() == selected and app.url_var.get() == typed_url
