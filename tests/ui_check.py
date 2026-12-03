@@ -121,12 +121,18 @@ def main():
             assert app.theme_mode == "dark"
             assert app.cget("background") == PALETTES["dark"][0]
             assert app.title() == "FetchDock"
-            assert not hasattr(app, "titlebar")
-            bar = app.nametowidget(app.cget("menu"))
-            assert [bar.entrycget(i, "label") for i in range(4)] == ["文件", "编辑", "视图", "帮助"]
+            assert app.cget("menu") == ""
+            assert [label.cget("text") for label in app._menu_labels] == ["文件", "视图"]
+            assert app._caption.cget("bg") == PALETTES["dark"][0]
+            assert app._menu_labels[0].cget("fg") == PALETTES["dark"][1]
             assert app.file_menu.entrycget(0, "label") == "恢复断点任务"
             assert "代理" in app.file_menu.entrycget(1, "label")
-            assert "切换到" in app.view_menu.entrycget(0, "label")
+            view_labels = [app.view_menu.entrycget(i, "label") for i in range(6)]
+            assert view_labels[0].startswith("切换到")
+            assert view_labels[1] == "浏览器增强"
+            assert view_labels[3] == "安装说明"
+            assert view_labels[4] == "TLS 指纹伪装"
+            assert app.edit_menu is None and app.help_menu is None
             assert app.log_panel.winfo_ismapped(), "Log starts expanded"
             assert app.pause_button.instate(["disabled"])
             assert app.resume_button.instate(["disabled"])
@@ -189,8 +195,8 @@ def main():
             light_bg, light_fg = PALETTES["light"]
             assert app.cget("background") == app.segment_canvas.cget("background") == light_bg
             assert app.view_menu.entrycget(0, "label") == "切换到浅黑"
-            assert str(app.menubar.cget("background")) == light_bg
-            assert str(app.menubar.cget("foreground")) == light_fg
+            assert app._caption.cget("bg") == light_bg
+            assert app._menu_labels[0].cget("fg") == light_fg
             assert app.log_text.cget("foreground") == light_fg
             assert app.segment_canvas.cget("background") == light_bg
             assert app.tree.selection() == selected and app.url_var.get() == typed_url

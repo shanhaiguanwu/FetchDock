@@ -33,7 +33,7 @@ from .downloader import (DownloadTask, make_command_refresh, http_open,
 from .hls_downloader import HlsDownloader
 from .dash_downloader import DashDownloader
 from .video_downloader import VideoDownloader, is_video_url
-from .native_chrome import paint as paint_native_chrome
+from .native_chrome import caption_row_height, paint as paint_native_chrome, set_caption_metrics
 from .ui_theme import FONTS, PALETTES, THEME_LABELS, Scrollbar, TextPrompt, apply_theme
 from .transfer import normalize_item, redact_log
 from .app_version import VERSION
@@ -289,10 +289,14 @@ class DownloaderApp(tk.Tk):
         self._glyph_holders = []
         self._status_dots = []
         self.columnconfigure(0, weight=1)
-        self.rowconfigure(0, weight=1)
+        self.rowconfigure(1, weight=1)
 
+        self._caption = tk.Frame(self, bg=self._bg, highlightthickness=0, bd=0)
+        self.rowconfigure(0, minsize=caption_row_height(self))
+        self._caption.grid(row=0, column=0, sticky="w")
+        self._caption.bind("<Configure>", self._remember_caption_metrics)
         content = ttk.Frame(self, padding=(20, 12, 20, 12))
-        content.grid(row=0, column=0, sticky="nsew")
+        content.grid(row=1, column=0, sticky="nsew")
         content.columnconfigure(0, weight=1)
         content.rowconfigure(1, weight=1)
         content.rowconfigure(0, minsize=176)
@@ -500,14 +504,33 @@ class DownloaderApp(tk.Tk):
                     disabledforeground=self._fg, relief="flat", bd=0,
                     activeborderwidth=0, font=FONTS["body"])
 
+    def _popup_menu(self):
+        return tk.Menu(self, **self._menu_kwargs())
+
+    def _caption_label(self, text, menu):
+        label = tk.Label(self._caption, text=text, bg=self._bg, fg=self._fg,
+                         activebackground=self._fg, activeforeground=self._bg,
+                         font=FONTS["body"], padx=12, pady=6, cursor="hand2", bd=0)
+        label.bind("<Button-1>", lambda e, m=menu, w=label: self._post_menu(m, w))
+        label.bind("<Enter>", lambda e, w=label: w.configure(bg=self._fg, fg=self._bg))
+        label.bind("<Leave>", lambda e, w=label: w.configure(bg=self._bg, fg=self._fg))
+        label.pack(side="left")
+        self._menu_labels.append(label)
+        return label
+
+    def _post_menu(self, menu, widget):
+        menu.tk_popup(widget.winfo_rootx(), widget.winfo_rooty() + widget.winfo_height())
+
     def _build_menus(self):
-        colors = self._menu_kwargs()
-        bar = tk.Menu(self, **colors)
-        self.file_menu = tk.Menu(bar, **colors, postcommand=self._paint_chrome)
+        # Popup menus only. Attaching them with configure(menu=) adds a white bar
+        # under the Windows caption.
+        self.configure(menu="")
+        self._menu_labels = []
+        self.file_menu = self._popup_menu()
         self.file_menu.add_command(label="恢复断点任务", command=self._import_resume_meta)
         self.file_menu.add_command(label="+  代理与自动续链", command=self._toggle_advanced)
-        self.edit_menu = tk.Menu(bar, **colors)
-        self.view_menu = tk.Menu(bar, **colors, postcommand=self._paint_chrome)
+        self.edit_menu = None
+        self.view_menu = self._popup_menu()
         self.theme_label = tk.StringVar(value=self._theme_button_text())
         self.view_menu.add_command(label=self.theme_label.get(), command=self._toggle_theme)
         self.bridge_var = tk.BooleanVar(value=bool(self._cfg.get("browser_bridge", True)))
@@ -523,13 +546,18 @@ class DownloaderApp(tk.Tk):
         self.view_menu.add_command(label="", state="disabled")
         self.bridge_status_var.trace_add("write", lambda *_: self._sync_menu_status())
         self.tls_status_var.trace_add("write", lambda *_: self._sync_menu_status())
-        self.help_menu = tk.Menu(bar, **colors, postcommand=self._paint_chrome)
+        self.help_menu = None
         if getattr(sys, "frozen", False):
+            self.help_menu = self._popup_menu()
             self.update_status = tk.StringVar(value="%s · 自动更新已开启" % VERSION)
             self.help_menu.add_command(label=self.update_status.get(), state="disabled")
             self.help_menu.add_command(label="检查更新", command=self._check_updates)
             self.help_menu.add_command(label="更新凭据", command=self._set_update_token)
             self.update_status.trace_add("write", lambda *_: self._sync_menu_status())
+        self._caption_label("文件", self.file_menu)
+        self._caption_label("视图", self.view_menu)
+        if self.help_menu is not None:
+            self._caption_label("帮助", self.help_menu)
         self._proxy_window = tk.Toplevel(self)
         self._proxy_window.title("代理与自动续链")
         self._proxy_window.configure(bg=self._bg)
@@ -550,11 +578,12 @@ class DownloaderApp(tk.Tk):
             self, "_refresh_command", self.refresh_cmd_var.get().strip()))
         ttk.Entry(self.advanced_panel, textvariable=self.refresh_cmd_var, width=36).pack(fill="x", pady=(4, 2))
         self._text_link(self.advanced_panel, "续链说明", self._show_refresh_help).pack(anchor="w", pady=(2, 0))
-        for name, menu in (("文件", self.file_menu), ("编辑", self.edit_menu),
-                           ("视图", self.view_menu), ("帮助", self.help_menu)):
-            bar.add_cascade(label=name, menu=menu)
-        self.menubar = bar
-        self.configure(menu=bar)
+        self._remember_caption_metrics()
+
+    def _remember_caption_metrics(self, _event=None):
+        height = caption_row_height(self)
+        self.rowconfigure(0, minsize=height)
+        set_caption_metrics(height, max(self._caption.winfo_reqwidth(), self._caption.winfo_width()))
 
     def _paint_chrome(self, _event=None):
         try:
@@ -562,7 +591,8 @@ class DownloaderApp(tk.Tk):
                 return
         except tk.TclError:
             return
-        paint_native_chrome(self, getattr(self, "menubar", None), self.theme_mode)
+        self._remember_caption_metrics()
+        paint_native_chrome(self, None, self.theme_mode)
 
     def _sync_menu_status(self):
         def mark(text):
@@ -1086,8 +1116,11 @@ class DownloaderApp(tk.Tk):
         if getattr(self, "_proxy_window", None) is not None:
             self._proxy_window.configure(bg=self._bg)
         colors = self._menu_kwargs()
-        for menu in (getattr(self, "menubar", None), self.file_menu, self.edit_menu,
-                     self.view_menu, self.help_menu):
+        self._caption.configure(bg=self._bg)
+        for label in getattr(self, "_menu_labels", ()):
+            label.configure(bg=self._bg, fg=self._fg, activebackground=self._fg,
+                            activeforeground=self._bg)
+        for menu in (self.file_menu, self.view_menu, self.help_menu):
             if menu is not None:
                 menu.configure(**{key: colors[key] for key in (
                     "background", "foreground", "activebackground", "activeforeground",
