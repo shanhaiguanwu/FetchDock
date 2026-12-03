@@ -155,6 +155,15 @@ class _RECT(ctypes.Structure):
                 ("right", ctypes.c_long), ("bottom", ctypes.c_long)]
 
 
+class _POINT(ctypes.Structure):
+    _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
+
+
+def caption_drag_lparam(x, y):
+    """Screen point packed into the lParam of a non-client button message."""
+    return ((int(y) & 0xFFFF) << 16) | (int(x) & 0xFFFF)
+
+
 def restored_client_top(proposed_top, default_top, zoomed):
     """Restored windows keep the client flush with the top. Zoomed windows keep the frame inset."""
     if zoomed:
@@ -261,8 +270,11 @@ def _user32():
     dll.IsZoomed.restype = ctypes.c_int
     dll.ReleaseCapture.argtypes = []
     dll.ReleaseCapture.restype = ctypes.c_int
-    dll.SendMessageW.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_ssize_t, ctypes.c_ssize_t]
-    dll.SendMessageW.restype = ctypes.c_ssize_t
+    dll.GetCursorPos.argtypes = [ctypes.POINTER(_POINT)]
+    dll.GetCursorPos.restype = ctypes.c_int
+    # Post, never Send: SendMessage runs the move loop inside the Tk click and aborts.
+    dll.PostMessageW.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_ssize_t, ctypes.c_ssize_t]
+    dll.PostMessageW.restype = ctypes.c_int
     _user32_dll = dll
     return dll
 
@@ -328,7 +340,7 @@ def _call_previous_frame(hwnd, msg, wparam, lparam):
 
 
 def _native_drag(app):
-    """Move with the system loop. Per-pixel geometry leaves a ghost of the window."""
+    """Queue a system move. It must not run inside this Tk click handler."""
     import ctypes
 
     try:
@@ -340,10 +352,14 @@ def _native_drag(app):
     try:
         user32 = _user32()
         user32.ReleaseCapture()
-        user32.SendMessageW(ctypes.c_void_p(hwnd), WM_NCLBUTTONDOWN, HTCAPTION, 0)
+        point = _POINT()
+        if not user32.GetCursorPos(ctypes.byref(point)):
+            return False
+        return bool(user32.PostMessageW(
+            ctypes.c_void_p(hwnd), WM_NCLBUTTONDOWN, HTCAPTION,
+            caption_drag_lparam(point.x, point.y)))
     except (OSError, AttributeError):
         return False
-    return True
 
 
 class _PendingTask:
@@ -972,7 +988,6 @@ class DownloaderApp(tk.Tk):
             # Drop any geometry drag before the system move, or motion events trail the window.
             self._drag_origin = None
             if _native_drag(self):
-                self._rebuild_glyphs()
                 return "break"
         self._drag_origin = (event.x_root, event.y_root, self.winfo_x(), self.winfo_y())
 

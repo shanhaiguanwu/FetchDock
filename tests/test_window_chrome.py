@@ -5,8 +5,8 @@ from unittest.mock import patch
 import ctypes
 
 from fetchdock.gui import (
-    HTCAPTION, WM_NCLBUTTONDOWN, _RECT, DownloaderApp, progress_bar_rows,
-    restored_client_top, without_native_caption)
+    HTCAPTION, WM_NCLBUTTONDOWN, _POINT, _RECT, DownloaderApp, _native_drag,
+    caption_drag_lparam, progress_bar_rows, restored_client_top, without_native_caption)
 
 BG = "#242424"
 FG = "#FFFFF0"
@@ -54,6 +54,31 @@ class FrameDragTests(unittest.TestCase):
 
     def test_windows_drag_uses_the_system_move(self):
         self.assertEqual((WM_NCLBUTTONDOWN, HTCAPTION), (0x00A1, 2))
+        self.assertEqual(caption_drag_lparam(12, 34) & 0xFFFFFFFF, (34 << 16) | 12)
+
+    def test_drag_is_posted_so_the_click_handler_can_return(self):
+        calls = []
+
+        class User:
+            def ReleaseCapture(self):
+                calls.append("release")
+
+            def GetCursorPos(self, point):
+                ctypes.cast(point, ctypes.POINTER(_POINT)).contents.x = 12
+                ctypes.cast(point, ctypes.POINTER(_POINT)).contents.y = 34
+                return 1
+
+            def PostMessageW(self, hwnd, msg, wparam, lparam):
+                calls.append((int(msg), int(wparam), int(lparam) & 0xFFFFFFFF))
+                return 1
+
+            def SendMessageW(self, *args):
+                raise AssertionError("SendMessage runs the move loop inside the Tk click")
+
+        app = type("App", (), {"wm_frame": lambda self: "0x20"})()
+        with patch("fetchdock.gui._user32", return_value=User()):
+            self.assertTrue(_native_drag(app))
+        self.assertEqual(calls, ["release", (WM_NCLBUTTONDOWN, HTCAPTION, (34 << 16) | 12)])
 
     def test_windows_motion_does_not_repaint_a_trail(self):
         calls = []
