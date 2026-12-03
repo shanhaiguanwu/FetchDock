@@ -138,6 +138,86 @@ def human_eta(sec):
     return "%02d:%02d" % (m, s)
 
 
+def without_native_caption(style):
+    """Clear WS_CAPTION and leave resize, minimize, maximize, and the system menu."""
+    return int(style) & 0xFFFFFFFF & ~0x00C00000
+
+
+def progress_bar_rows(width, height, fraction, background, foreground, dashed=False):
+    """One stadium, height px tall, radius half the height.
+
+    The outline is only the outer edge. A full circle at the end would close
+    a dark center into the cap; that dot is not part of the bar.
+    """
+    width = max(int(width), int(height), 1)
+    height = max(int(height), 1)
+    radius = height / 2.0
+    try:
+        fraction = max(0.0, min(1.0, float(fraction)))
+    except (TypeError, ValueError):
+        fraction = 0.0
+    left = radius
+    right = width - radius
+    fill_right = None
+    if fraction > 0:
+        span = max(float(height), min(float(width), fraction * width))
+        fill_right = min(right, span - radius)
+    outer_r2 = radius * radius
+    inner_r2 = (radius - 1) * (radius - 1)
+
+    def dist2(px, py, limit):
+        cx = left if px < left else (limit if px > limit else px)
+        dx = px - cx
+        dy = py - radius
+        return dx * dx + dy * dy
+
+    rows = []
+    for y in range(height):
+        py = y + 0.5
+        row = []
+        for x in range(width):
+            px = x + 0.5
+            if fill_right is not None and dist2(px, py, fill_right) <= outer_r2:
+                row.append(foreground)
+                continue
+            edge = dist2(px, py, right)
+            on_border = inner_r2 < edge <= outer_r2
+            if on_border and not (dashed and (x + y) % 4 >= 2):
+                row.append(foreground)
+            else:
+                row.append(background)
+        rows.append(row)
+    return rows
+
+
+def _clear_native_caption(hwnd):
+    """Clear the caption on a Tk wrapper HWND. Pointer-sized, so 64-bit handles survive."""
+    import ctypes
+
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    get_long = getattr(user32, "GetWindowLongPtrW", None) or user32.GetWindowLongW
+    set_long = getattr(user32, "SetWindowLongPtrW", None) or user32.SetWindowLongW
+    get_long.argtypes = [ctypes.c_void_p, ctypes.c_int]
+    get_long.restype = ctypes.c_ssize_t
+    set_long.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_ssize_t]
+    set_long.restype = ctypes.c_ssize_t
+    user32.SetWindowPos.argtypes = [
+        ctypes.c_void_p, ctypes.c_void_p,
+        ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_uint]
+    user32.SetWindowPos.restype = ctypes.c_int
+    handle = ctypes.c_void_p(hwnd)
+    ctypes.set_last_error(0)
+    style = get_long(handle, -16)  # GWL_STYLE
+    if not style and ctypes.get_last_error():
+        return
+    updated = without_native_caption(style)
+    if updated == style:
+        return
+    set_long(handle, -16, updated)
+    # SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED
+    user32.SetWindowPos(handle, None, 0, 0, 0, 0, 0x0037)
+
+
 class _PendingTask:
     """aria2.addUri 已返回 GID、但主线程尚未注册任务时的占位（只读展示用）。"""
 
@@ -260,8 +340,11 @@ class DownloaderApp(tk.Tk):
         self.bind_all("<Escape>", self._on_escape, add="+")
         self._update_progress(time.time())
         self.after_idle(self.url_entry.focus_set)
+        self._caption_job = None
         if os.name == "nt":
-            self.after_idle(self._use_client_caption)
+            # Tk builds the wrapper, caption included, when the window is mapped.
+            self.bind("<Map>", self._drop_native_caption, add="+")
+            self.after_idle(self._drop_native_caption)
 
     def _build_titlebar(self):
         bar = tk.Frame(self, height=40, bg=self._bg, highlightthickness=0, bd=0)
@@ -783,6 +866,7 @@ class DownloaderApp(tk.Tk):
                     self.attributes("-zoomed", True)
                 except tk.TclError:
                     pass
+        self._drop_native_caption()
         self._rebuild_glyphs()
 
     def _is_zoomed(self):
@@ -796,17 +880,26 @@ class DownloaderApp(tk.Tk):
         except tk.TclError:
             return False
 
-    def _use_client_caption(self):
-        """Drop the native caption on Windows so this row is the only title bar."""
+    def _drop_native_caption(self, _event=None):
+        """Schedule caption removal after Tk has created the wrapper window."""
+        if os.name != "nt" or self._caption_job:
+            return
+        self._caption_job = self.after_idle(self._strip_native_caption)
+
+    def _strip_native_caption(self):
+        """Remove the native title bar so the designed row is the only chrome."""
+        self._caption_job = None
         try:
-            import ctypes
-            hwnd = ctypes.windll.user32.GetParent(self.winfo_id())
-            style = ctypes.windll.user32.GetWindowLongW(hwnd, -16)
-            style &= ~0x00C00000
-            ctypes.windll.user32.SetWindowLongW(hwnd, -16, style)
-            ctypes.windll.user32.SetWindowPos(hwnd, 0, 0, 0, 0, 0, 0x0027)
-        except Exception:
-            pass
+            if not self.winfo_exists():
+                return
+            hwnd = int(self.wm_frame(), 0)
+        except (tk.TclError, ValueError):
+            return
+        if hwnd:
+            try:
+                _clear_native_caption(hwnd)
+            except (OSError, AttributeError):
+                return
 
     def _tree_scrolled(self, scrollbar):
         def scrolled(*args):
@@ -957,30 +1050,20 @@ class DownloaderApp(tk.Tk):
 
     def _draw_progress(self, state=None):
         canvas = self.progress_canvas
-        width = max(canvas.winfo_width(), 2)
+        width = max(int(canvas.winfo_width()), 8)
         height = 8
-        canvas.delete("all")
         canvas.configure(bg=self._bg, height=height)
-        dashed = state in ("error", "expired")
-        self._pill(canvas, 1, 1, width - 1, height - 1, self._bg, self._fg, (3, 2) if dashed else None)
         try:
             frac = max(0.0, min(1.0, float(self.progress_var.get())))
         except (TypeError, ValueError, tk.TclError):
             frac = 0
-        if frac > 0:
-            fill = max(height, (width - 2) * frac)
-            self._pill(canvas, 1, 1, min(width - 1, 1 + fill), height - 1, self._fg, self._fg, None)
-
-    def _pill(self, canvas, x0, y0, x1, y1, fill, outline, dash):
-        radius = max(1, (y1 - y0) / 2)
-        if x1 - x0 <= radius * 2:
-            canvas.create_oval(x0, y0, max(x0 + 1, x1), y1, fill=fill, outline=outline, dash=dash)
-            return
-        canvas.create_oval(x0, y0, x0 + 2 * radius, y1, fill=fill, outline=outline, dash=dash)
-        canvas.create_rectangle(x0 + radius, y0, x1 - radius, y1, fill=fill, outline="")
-        canvas.create_line(x0 + radius, y0, x1 - radius, y0, fill=outline, dash=dash)
-        canvas.create_line(x0 + radius, y1, x1 - radius, y1, fill=outline, dash=dash)
-        canvas.create_oval(x1 - 2 * radius, y0, x1, y1, fill=fill, outline=outline, dash=dash)
+        rows = progress_bar_rows(width, height, frac, self._bg, self._fg,
+                                 state in ("error", "expired"))
+        image = tk.PhotoImage(master=canvas, width=width, height=height)
+        image.put(" ".join("{" + " ".join(row) + "}" for row in rows))
+        self._progress_photo = image
+        canvas.delete("all")
+        canvas.create_image(0, 0, image=image, anchor="nw")
 
     def _show_task_error(self, text, state):
         self._error_text = text or ""
