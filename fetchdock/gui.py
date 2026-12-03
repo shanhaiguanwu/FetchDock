@@ -444,11 +444,13 @@ class DownloaderApp(tk.Tk):
         self._glyph_holders = []
         self._status_dots = []
         self.columnconfigure(0, weight=1)
-        self.rowconfigure(1, weight=1)
+        self.rowconfigure(2, weight=1)
 
         self._build_titlebar()
+        self._menu_rule = tk.Frame(self, height=1, bg=self._fg, bd=0, highlightthickness=0)
+        self._menu_rule.grid(row=1, column=0, sticky="ew")
         content = ttk.Frame(self, padding=(20, 12, 20, 12))
-        content.grid(row=1, column=0, sticky="nsew")
+        content.grid(row=2, column=0, sticky="nsew")
         content.columnconfigure(0, weight=1)
         content.rowconfigure(1, weight=1)
         content.rowconfigure(0, minsize=176)
@@ -1405,6 +1407,7 @@ class DownloaderApp(tk.Tk):
 
     def _recolor(self):
         self._bg, self._fg = PALETTES[self.theme_mode]
+        self._menu_rule.configure(bg=self._fg)
         self.segment_canvas.configure(background=self._bg)
         self.log_text.configure(background=self._bg, foreground=self._fg, highlightbackground=self._fg,
                                 highlightcolor=self._fg, selectbackground=self._fg, selectforeground=self._bg)
