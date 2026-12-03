@@ -34,7 +34,7 @@ from .hls_downloader import HlsDownloader
 from .dash_downloader import DashDownloader
 from .video_downloader import VideoDownloader, is_video_url
 from .native_chrome import caption_row_height, paint as paint_native_chrome, set_caption_metrics
-from .caption_menu import CaptionMenu
+from .caption_menu import CaptionMenu, menu_plate_rows
 from .ui_theme import FONTS, PALETTES, THEME_LABELS, Scrollbar, TextPrompt, _titlebar, apply_theme
 from .transfer import normalize_item, redact_log
 from .app_version import VERSION
@@ -567,8 +567,8 @@ class DownloaderApp(tk.Tk):
             self.help_menu.add_command(label=self.update_status.get(),
                                        command=lambda: self._open_settings("version"))
             self.help_menu.add_separator()
-            self.help_menu.add_command(label="检查更新", command=lambda: self._open_settings("update"))
-            self.help_menu.add_command(label="更新凭据", command=lambda: self._open_settings("token"))
+            self.help_menu.add_command(label="检查更新", command=lambda: self._open_settings("version"))
+            self.help_menu.add_command(label="更新凭据", command=lambda: self._open_settings("version"))
             self.update_status.trace_add("write", lambda *_: self._sync_menu_status())
         self._caption_label("文件", self.file_menu)
         self._caption_label("视图", self.view_menu)
@@ -750,6 +750,8 @@ class DownloaderApp(tk.Tk):
         self._settings = win
         self._settings_key = "resume"
         self._settings_nav_buttons = {}
+        self._settings_nav_titles = {}
+        self._nav_images = []
         self._settings_pages = {}
         split = tk.Frame(win, bg=self._bg)
         split.pack(fill="both", expand=True)
@@ -769,19 +771,37 @@ class DownloaderApp(tk.Tk):
         self._add_settings_page("tls", "TLS 指纹伪装", self._page_tls)
         if getattr(sys, "frozen", False):
             self._add_settings_page("version", "版本", self._page_version)
-            self._add_settings_page("update", "检查更新", self._page_update)
-            self._add_settings_page("token", "更新凭据", self._page_token)
         self._select_settings("resume")
 
     def _add_settings_page(self, key, title, build):
-        button = tk.Label(self._settings_nav, text=title, anchor="w", bg=self._bg, fg=self._fg,
-                          font=FONTS["body"], padx=14, pady=8, cursor="hand2")
-        button.pack(fill="x")
-        button.bind("<Button-1>", lambda _e, name=key: self._select_settings(name))
-        self._settings_nav_buttons[key] = button
+        row = tk.Canvas(self._settings_nav, width=196, height=40, bg=self._bg,
+                        highlightthickness=0, bd=0, cursor="hand2")
+        row.pack(fill="x")
+        row.bind("<Button-1>", lambda _e, name=key: self._select_settings(name))
+        self._settings_nav_buttons[key] = row
+        self._settings_nav_titles[key] = title
         page = ttk.Frame(self._settings_detail, padding=20)
         build(page)
         self._settings_pages[key] = page
+
+    def _paint_nav(self):
+        images = []
+        width = 196
+        highlight_w, highlight_h, radius = width - 16, 32, 12
+        for key, row in self._settings_nav_buttons.items():
+            row.delete("all")
+            row.configure(bg=self._bg)
+            selected = key == self._settings_key
+            if selected:
+                plate = tk.PhotoImage(master=self._settings, width=highlight_w, height=highlight_h)
+                plate.put(" ".join("{" + " ".join(line) + "}" for line in menu_plate_rows(
+                    highlight_w, highlight_h, radius, self._fg, self._fg, self._bg, 1)))
+                images.append(plate)
+                row.create_image(8, 4, image=plate, anchor="nw")
+            row.create_text(22, 20, text=self._settings_nav_titles[key], anchor="w",
+                            fill=self._bg if selected else self._fg, font=FONTS["body"])
+            row.bind("<Button-1>", lambda _e, name=key: self._select_settings(name))
+        self._nav_images = images
 
     def _page_resume(self, page):
         ttk.Label(page, text="恢复断点任务", style="Section.TLabel").pack(anchor="w")
@@ -836,18 +856,12 @@ class DownloaderApp(tk.Tk):
 
     def _page_version(self, page):
         ttk.Label(page, text="版本", style="Section.TLabel").pack(anchor="w")
-        ttk.Label(page, textvariable=self.update_status, wraplength=420).pack(anchor="w", pady=(12, 0))
-
-    def _page_update(self, page):
+        ttk.Label(page, textvariable=self.update_status, wraplength=420).pack(anchor="w", pady=(12, 16))
         ttk.Label(page, text="检查更新", style="Section.TLabel").pack(anchor="w")
-        ttk.Label(page, textvariable=self.update_status, wraplength=420,
-                  style="Small.TLabel").pack(anchor="w", pady=(8, 12))
-        ttk.Button(page, text="检查更新", command=self._check_updates).pack(anchor="w")
-
-    def _page_token(self, page):
+        ttk.Button(page, text="检查更新", command=self._check_updates).pack(anchor="w", pady=(8, 16))
         ttk.Label(page, text="更新凭据", style="Section.TLabel").pack(anchor="w")
         ttk.Label(page, text="更新优先使用匿名访问。需要认证时，可输入仅限此仓库、Contents 只读权限的 GitHub 令牌。令牌由 Windows 在本机加密保存。",
-                  wraplength=440, justify="left", style="Small.TLabel").pack(anchor="w", pady=(8, 12))
+                  wraplength=440, justify="left", style="Small.TLabel").pack(anchor="w", pady=(8, 8))
         self._token_var = tk.StringVar()
         self._token_error = tk.StringVar()
         ttk.Entry(page, textvariable=self._token_var, show="*", width=42).pack(fill="x")
@@ -856,14 +870,12 @@ class DownloaderApp(tk.Tk):
                   style="Small.TLabel").pack(anchor="w")
 
     def _select_settings(self, key):
+        if key in ("update", "token"):
+            key = "version"
         if key not in self._settings_pages:
             key = "resume"
         self._settings_key = key
-        for name, button in self._settings_nav_buttons.items():
-            if name == key:
-                button.configure(bg=self._fg, fg=self._bg)
-            else:
-                button.configure(bg=self._bg, fg=self._fg)
+        self._paint_nav()
         for name, page in self._settings_pages.items():
             if name == key:
                 page.pack(fill="both", expand=True)
@@ -878,7 +890,7 @@ class DownloaderApp(tk.Tk):
         self._settings_detail.configure(bg=self._bg)
         self._settings_rule.configure(bg=self._fg)
         if not win.winfo_viewable():
-            win.geometry("840x480+%d+%d" % (self.winfo_rootx() + 48, self.winfo_rooty() + 72))
+            win.geometry("860x600+%d+%d" % (self.winfo_rootx() + 48, self.winfo_rooty() + 72))
         win.deiconify()
         win.lift()
         if os.name == "nt":

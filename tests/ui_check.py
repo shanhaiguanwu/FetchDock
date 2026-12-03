@@ -285,7 +285,7 @@ def main():
             app.update()
             assert app._settings.winfo_viewable()
             assert app._settings_nav.winfo_ismapped() and app._settings_detail.winfo_ismapped()
-            assert "代理" in app._settings_nav_buttons["proxy"].cget("text")
+            assert "代理" in app._settings_nav_titles["proxy"]
             app._settings.withdraw()
             log_open = True
             for geometry in ("1120x740", "1280x840", "1440x900"):
