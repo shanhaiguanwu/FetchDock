@@ -428,25 +428,27 @@ class DownloaderApp(tk.Tk):
         mid.grid(row=1, column=0, sticky="nsew")
         mid.columnconfigure(0, weight=1)
         mid.rowconfigure(0, weight=1)
-        cols = ("name", "state", "size", "speed", "progress")
+        cols = ("name", "state", "size", "speed", "progress", "actions")
         self.tree = ttk.Treeview(mid, columns=cols, show="headings", selectmode="browse")
         self.tree.heading("name", text="文件名", anchor="w")
         self.tree.heading("state", text="状态")
         self.tree.heading("size", text="大小")
         self.tree.heading("speed", text="速度")
         self.tree.heading("progress", text="进度")
+        self.tree.heading("actions", text="操作")
         self.tree.column("name", width=270, minwidth=130, anchor="w")
-        for col, width in (("state", 88), ("size", 100), ("speed", 105), ("progress", 80)):
+        for col, width in (("state", 88), ("size", 100), ("speed", 105), ("progress", 80), ("actions", 168)):
             self.tree.column(col, width=width, minwidth=width, stretch=False, anchor="center")
         vsb = Scrollbar(mid, orient="vertical", command=self.tree.yview)
         hsb = Scrollbar(mid, orient="horizontal", command=self.tree.xview)
-        self.tree.configure(yscrollcommand=self._tree_scrolled(vsb), xscrollcommand=hsb.set)
+        self.tree.configure(yscrollcommand=self._tree_scrolled(vsb), xscrollcommand=self._tree_scrolled(hsb))
         self.tree.grid(row=0, column=0, sticky="nsew")
         vsb.grid(row=0, column=1, sticky="ns")
         hsb.grid(row=1, column=0, sticky="ew")
         self.tree.bind("<<TreeviewSelect>>", self._on_select)
         self.tree.bind("<Motion>", self._on_tree_motion)
         self.tree.bind("<Leave>", self._on_tree_leave)
+        self.tree.bind("<Configure>", lambda _event: self._place_row_actions())
         self.tree.bind("<FocusIn>", self._sync_row_actions)
         self.tree.bind("<FocusOut>", self._sync_row_actions)
         self.tree.tag_configure("current", font=("Microsoft YaHei UI", 10, "bold"))
@@ -966,10 +968,15 @@ class DownloaderApp(tk.Tk):
         self._hover_item = None
         self._sync_row_actions()
 
+    def _row_action_item(self):
+        if self._hover_item:
+            return self._hover_item
+        if self.focus_get() == self.tree:
+            return self.tree.focus()
+        return None
+
     def _sync_row_actions(self, _event=None):
-        item = self._hover_item
-        if item is None and self.focus_get() == self.tree:
-            item = self.tree.focus()
+        item = self._row_action_item()
         if not item:
             self._row_actions.place_forget()
             self._hide_tip()
@@ -981,19 +988,17 @@ class DownloaderApp(tk.Tk):
         self._place_select_line()
 
     def _place_row_actions(self, item=None):
-        item = item or self._hover_item
-        if item is None and self.focus_get() == self.tree:
-            item = self.tree.focus()
-        if not item or not self._row_actions.winfo_manager() and self._hover_item is None and self.focus_get() != self.tree:
+        item = item or self._row_action_item()
+        if not item:
             return
-        box = self.tree.bbox(item) if item else None
+        box = self.tree.bbox(item, "actions")
         if not box:
             self._row_actions.place_forget()
             return
         self._row_actions.update_idletasks()
         width = self._row_actions.winfo_reqwidth()
         height = self._row_actions.winfo_reqheight()
-        self._row_actions.place(x=max(0, box[0] + box[2] - width - 4),
+        self._row_actions.place(x=max(0, box[0] + max(4, box[2] - width - 4)),
                                y=box[1] + max(0, (box[3] - height) // 2))
 
     def _task_for_row(self, item):
@@ -1003,9 +1008,10 @@ class DownloaderApp(tk.Tk):
         return None
 
     def _invoke_row(self, method):
-        item = self._hover_item or self.selected
+        item = self._row_action_item() or self.selected
         if item and item != self.selected:
             self.tree.selection_set(item)
+            self._on_select(None)
         method()
 
     def _apply_action_states(self, task):
@@ -1158,20 +1164,22 @@ class DownloaderApp(tk.Tk):
             self._tip_label.configure(bg=self._bg, fg=self._fg)
         self._sync_menu_status()
 
-    def _paint_canvas_glyph(self, canvas, kind, color, dashed):
+    def _paint_canvas_glyph(self, canvas, kind, color, dimmed):
         image = self._glyphs.get(kind)
         if isinstance(image, tuple):
-            image = image[1 if dashed else 0]
+            image = image[1 if dimmed else 0]
         canvas.delete("all")
         canvas.create_image(8, 8, image=image)
         canvas._image = image
         canvas.configure(bg=self._bg)
 
-    def _glyph_image(self, kind, color, dashed):
+    def _glyph_image(self, kind, color, dimmed):
+        if dimmed:
+            color = self._mix(color, self._bg, 0.5)
         pixels = [[self._bg for _ in range(16)] for _ in range(16)]
 
         def dot(x, y):
-            if 0 <= int(x) < 16 and 0 <= int(y) < 16 and not (dashed and (int(x) + int(y)) % 2):
+            if 0 <= int(x) < 16 and 0 <= int(y) < 16:
                 pixels[int(y)][int(x)] = color
 
         if kind in ("back", "forward"):
@@ -2223,6 +2231,7 @@ class DownloaderApp(tk.Tk):
         self._handle_expired_tasks()
         self._try_start_queued()
         now = time.time()
+        action_item = self._row_action_item()
         for task in self.tasks:
             item = self.task_rows.get(id(task))
             if not item:
@@ -2234,9 +2243,12 @@ class DownloaderApp(tk.Tk):
             speed = human_size(st["speed"]) + "/s" if st["speed"] else "-"
             pct = "%.1f%%" % (st["progress"] * 100) if st["total"] else "-"
             values = (name, state_cn, size, speed, pct)
-            if self._row_values.get(item) != values:
+            previous = self._row_values.get(item)
+            if previous != values:
                 self.tree.item(item, values=values)
                 self._row_values[item] = values
+                if item == action_item and (previous is None or previous[1] != state_cn):
+                    self._sync_row_actions()
         summary = "%d 个任务 / %d 项进行中" % (len(self.tasks), self._running_count())
         if self.queue_var.get() != summary:
             self.queue_var.set(summary)

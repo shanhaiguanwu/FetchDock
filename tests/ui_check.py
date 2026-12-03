@@ -290,6 +290,37 @@ def main():
                 assert app.resume_button.instate(
                     ["!disabled"] if task.state in ("paused", "queued", "error", "expired") else ["disabled"])
                 assert STATE_LABELS[task.state] in app.info_var.get()
+
+            paused_row = app.task_rows[id(app.tasks[1])]
+            completed = app.tasks[3]
+            completed_row = app.task_rows[id(completed)]
+            completed_folder = Path(temp) / "completed"
+            completed_folder.mkdir()
+            completed.output_dir = str(completed_folder)
+            app.tree.selection_set(paused_row)
+            app._on_select(None)
+            completed.state = "running"
+            app._tick()
+            app.tree.see(completed_row)
+            app.update()
+            x, y, _, height = app.tree.bbox(completed_row, "progress")
+            app.tree.event_generate("<Motion>", x=x, y=y + height // 2)
+            app.update()
+            assert not app.folder_button.winfo_ismapped()
+            completed.state = "done"
+            app._tick()
+            app.update()
+            assert app.folder_button.winfo_ismapped(), "Folder button missing when a hovered task completes"
+            assert app._row_actions.winfo_x() + app._row_actions.winfo_width() <= app.tree.winfo_width()
+            with patch.object(app, "_open_path") as open_path:
+                app.folder_button.invoke()
+                open_path.assert_called_once_with(str(completed_folder))
+            app._hover_item = None
+            app._sync_row_actions()
+
+            disabled_pause = app._glyphs["pause"][1]
+            background = disabled_pause.get(0, 0)
+            assert all(disabled_pause.get(x, y) != background for x in (4, 5, 10, 11) for y in range(3, 13))
             app.tasks[-1].filename = "一个很长的中文文件名_" * 24 + ".zip"
             app._update_progress(time.time())
 
@@ -309,6 +340,20 @@ def main():
                     assert bool(app.log_panel.winfo_ismapped()) == log_open
                     assert app.tree.winfo_height() >= 100, "Queue collapsed"
                     assert app.log_button.winfo_rooty() + app.log_button.winfo_height() < app.winfo_rooty() + app.winfo_height()
+                    for task in (app.tasks[1], app.tasks[3]):  # Paused and completed show different buttons.
+                        row = app.task_rows[id(task)]
+                        app.tree.see(row)
+                        app.update()
+                        x, y, width, height = app.tree.bbox(row, "progress")
+                        app.tree.event_generate("<Motion>", x=x, y=y + height // 2)
+                        app.update()
+                        buttons = app._row_actions
+                        assert buttons.winfo_ismapped(), "Hovered row has no action buttons"
+                        assert x + width <= buttons.winfo_x(), "Row buttons overlap download progress"
+                        assert buttons.winfo_x() + buttons.winfo_width() <= app.tree.winfo_width(), "Row buttons are clipped"
+                    app._hover_item = None
+                    app._sync_row_actions()
+                    app.tree.yview_moveto(0)
                     if geometry == "1120x740" and _step == 0:
                         capture(app, args.output_dir / "浅黑-紧凑模式.png")
 
