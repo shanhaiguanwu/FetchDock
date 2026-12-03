@@ -5,6 +5,8 @@ python -m tests.ui_check --before  # capture the backed-up original UI
 """
 
 import argparse
+import ctypes
+from ctypes import wintypes
 from importlib import import_module
 import importlib.util
 import os
@@ -16,6 +18,7 @@ from unittest.mock import patch
 
 from fetchdock import gui
 from fetchdock.downloader import DownloadTask
+from fetchdock.native_chrome import CAPTION_BUTTONS, HTCAPTION, WM_GETTITLEBARINFOEX, WM_NCHITTEST, _TITLEBARINFOEX
 from fetchdock.paths import APP_ROOT
 from fetchdock.ui_theme import PALETTES
 
@@ -39,6 +42,48 @@ def capture(app, path):
                             app.winfo_rootx() + app.winfo_width(),
                             app.winfo_rooty() + app.winfo_height())).save(path)
         app.attributes("-topmost", False)
+
+
+def check_native_caption(app):
+    if os.name != "nt":
+        return
+    user32 = ctypes.WinDLL("user32")
+    user32.WindowFromPoint.argtypes = [wintypes.POINT]
+    user32.WindowFromPoint.restype = wintypes.HWND
+    user32.SendMessageW.argtypes = [wintypes.HWND, ctypes.c_uint, ctypes.c_size_t, ctypes.c_ssize_t]
+    user32.SendMessageW.restype = ctypes.c_ssize_t
+    app.attributes("-topmost", True)
+    try:
+        for state in ("normal", "zoomed"):
+            app.state(state)
+            app.update()
+            caption = app._caption
+            x = caption.winfo_rootx() + caption.winfo_width() // 2
+            y = caption.winfo_rooty() + caption.winfo_height() // 2
+            hwnd = user32.WindowFromPoint(wintypes.POINT(x, y))
+            assert hwnd == int(app.wm_frame(), 0), f"{state}: caption drag goes to a Tk child"
+            coords = ((y & 0xffff) << 16) | (x & 0xffff)
+            assert user32.SendMessageW(hwnd, WM_NCHITTEST, 0, coords) == HTCAPTION
+            for label in app._menu_labels:
+                center = wintypes.POINT(label.winfo_rootx() + label.winfo_width() // 2,
+                                        label.winfo_rooty() + label.winfo_height() // 2)
+                assert user32.WindowFromPoint(center) == label.winfo_id(), "Caption menu lost mouse input"
+            info = _TITLEBARINFOEX()
+            info.cbSize = ctypes.sizeof(info)
+            user32.SendMessageW(hwnd, WM_GETTITLEBARINFOEX, 0, ctypes.addressof(info))
+            for index, expected in CAPTION_BUTTONS:
+                button = info.rgrect[index]
+                assert button.left < button.right and button.top < button.bottom
+                x, y = (button.left + button.right) // 2, (button.top + button.bottom) // 2
+                assert user32.WindowFromPoint(wintypes.POINT(x, y)) == hwnd
+                coords = ((y & 0xffff) << 16) | (x & 0xffff)
+                hit = user32.SendMessageW(hwnd, WM_NCHITTEST, 0, coords)
+                assert hit == expected, f"{state}: system caption button {expected} hit as {hit}"
+    finally:
+        app.state("normal")
+        app.attributes("-topmost", False)
+        app.update()
+    print("PASS: native drag, caption buttons and menu input in normal and maximized windows")
 
 
 def check_refresh(app, output_dir):
@@ -120,9 +165,23 @@ def main():
             assert app._app_icon.width() == 256, "Application icon was not loaded"
             assert app.theme_mode == "dark"
             assert app.cget("background") == PALETTES["dark"][0]
+            assert app.title() == "FetchDock"
+            assert app.cget("menu") == ""
+            assert [label.cget("text") for label in app._menu_labels] == ["文件", "视图"]
+            assert app._caption.cget("bg") == PALETTES["dark"][0]
+            assert app._menu_labels[0].cget("fg") == PALETTES["dark"][1]
+            assert app.file_menu.entrycget(0, "label") == "恢复断点任务"
+            assert "代理" in app.file_menu.entrycget(1, "label")
+            view_labels = [app.view_menu.entrycget(i, "label") for i in range(6)]
+            assert view_labels[0].startswith("切换到")
+            assert view_labels[1] == "浏览器增强"
+            assert view_labels[3] == "安装说明"
+            assert view_labels[4] == "TLS 指纹伪装"
+            assert app.edit_menu is None and app.help_menu is None
             assert app.log_panel.winfo_ismapped(), "Log starts expanded"
             assert app.pause_button.instate(["disabled"])
             assert app.resume_button.instate(["disabled"])
+            check_native_caption(app)
             capture(app, args.output_dir / "浅黑-空队列.png")
 
             # Fixture data is for layout inspection only; no task starts.
@@ -155,6 +214,8 @@ def main():
             assert not app.empty_panel.winfo_ismapped()
             assert len(app.tree.get_children()) == 6
             assert app.percent_var.get() == "62.8%"
+            for state in ("running", "error", "expired", None):
+                assert_open_progress(app, state)
             assert app.pause_button.instate(["!disabled"])
             assert app.resume_button.instate(["disabled"])
             assert app.replace_button.instate(["disabled"])
@@ -179,6 +240,9 @@ def main():
             app.update()
             light_bg, light_fg = PALETTES["light"]
             assert app.cget("background") == app.segment_canvas.cget("background") == light_bg
+            assert app.view_menu.entrycget(0, "label") == "切换到浅黑"
+            assert app._caption.cget("bg") == light_bg
+            assert app._menu_labels[0].cget("fg") == light_fg
             assert app.log_text.cget("foreground") == light_fg
             assert app.segment_canvas.cget("background") == light_bg
             assert app.tree.selection() == selected and app.url_var.get() == typed_url
@@ -247,6 +311,51 @@ def main():
             print("PASS: app icon, 8/64 segment display, independent segment changes, no unchanged-segment redraw")
         finally:
             app.destroy()
+
+
+def assert_open_progress(app, state):
+    """The overall bar is one stadium. Its end is not a closed ring around a dark dot."""
+    app._draw_progress(state)
+    photo = app._progress_photo
+    assert photo.height() == 8
+    frac = 0.0
+    try:
+        frac = max(0.0, min(1.0, float(app.progress_var.get())))
+    except (TypeError, ValueError, tk.TclError):
+        pass
+    expected = gui.progress_bar_rows(
+        photo.width(), 8, frac, app._bg, app._fg, state in ("error", "expired"))
+    for y, row in enumerate(expected):
+        for x, color in enumerate(row):
+            assert _rgb(photo.get(x, y)) == _rgb(color), (state, x, y, photo.get(x, y), color)
+    if state not in ("error", "expired"):
+        assert not _end_dot(expected, app._fg), "Progress bar still closes a dot into the end"
+
+
+def _rgb(color):
+    if isinstance(color, tuple):
+        return tuple(int(channel) for channel in color[:3])
+    text = str(color).lstrip("#")
+    return tuple(int(text[i:i + 2], 16) for i in (0, 2, 4))
+
+
+def _end_dot(rows, foreground):
+    """True when a short background run sits inside the end, between two ivory runs."""
+    for row in rows:
+        runs = []
+        for color in row:
+            kind = "f" if color == foreground else "b"
+            if not runs or runs[-1][0] != kind:
+                runs.append([kind, 1])
+            else:
+                runs[-1][1] += 1
+        while runs and runs[0][0] == "b":
+            runs.pop(0)
+        while runs and runs[-1][0] == "b":
+            runs.pop()
+        if any(kind == "b" and length <= len(rows) for kind, length in runs):
+            return True
+    return False
 
 
 STATE_LABELS = {"running": "下载中", "paused": "已暂停", "queued": "排队中",
