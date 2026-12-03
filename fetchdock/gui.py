@@ -293,7 +293,7 @@ class DownloaderApp(tk.Tk):
 
         self._caption = tk.Frame(self, bg=self._bg, highlightthickness=0, bd=0)
         self.rowconfigure(0, minsize=caption_row_height(self))
-        self._caption.grid(row=0, column=0, sticky="w")
+        self._caption.grid(row=0, column=0, sticky="nsew")
         self._caption.bind("<Configure>", self._remember_caption_metrics)
         content = ttk.Frame(self, padding=(20, 12, 20, 12))
         content.grid(row=1, column=0, sticky="nsew")
@@ -583,7 +583,8 @@ class DownloaderApp(tk.Tk):
     def _remember_caption_metrics(self, _event=None):
         height = caption_row_height(self)
         self.rowconfigure(0, minsize=height)
-        set_caption_metrics(height, max(self._caption.winfo_reqwidth(), self._caption.winfo_width()))
+        # Requested width is the labels. The frame itself is stretched across the row.
+        set_caption_metrics(height, self._caption.winfo_reqwidth())
 
     def _paint_chrome(self, _event=None):
         try:

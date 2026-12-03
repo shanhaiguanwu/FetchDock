@@ -12,17 +12,37 @@ from .ui_theme import _titlebar
 
 WM_NCCALCSIZE = 0x0083
 WM_NCHITTEST = 0x0084
+WM_WINDOWPOSCHANGING = 0x0046
+WM_ENTERSIZEMOVE = 0x0231
+WM_EXITSIZEMOVE = 0x0232
+SWP_NOSIZE = 0x0001
 HTCAPTION = 2
+HTLEFT = 10
+HTRIGHT = 11
+HTTOP = 12
+HTTOPLEFT = 13
+HTTOPRIGHT = 14
+HTBOTTOM = 15
+HTBOTTOMLEFT = 16
+HTBOTTOMRIGHT = 17
+RESIZE_GRIP = 8
 SM_CYFRAME = 32
 SM_CXPADDEDBORDER = 92
 DWMWA_CAPTION_BUTTON_BOUNDS = 5
 
-_state = {"procs": {}, "caption": 32, "menus": 0, "framed": None}
+_state = {"procs": {}, "caption": 32, "menus": 0, "framed": None, "sizing": False}
 
 
 class _RECT(ctypes.Structure):
     _fields_ = [("left", ctypes.c_long), ("top", ctypes.c_long),
                 ("right", ctypes.c_long), ("bottom", ctypes.c_long)]
+
+
+class _WINDOWPOS(ctypes.Structure):
+    _fields_ = [("hwnd", ctypes.c_void_p), ("hwndInsertAfter", ctypes.c_void_p),
+                ("x", ctypes.c_int), ("y", ctypes.c_int),
+                ("cx", ctypes.c_int), ("cy", ctypes.c_int),
+                ("flags", ctypes.c_uint)]
 
 
 class _MARGINS(ctypes.Structure):
@@ -71,6 +91,14 @@ def _win32():
     user32.GetSystemMetrics.restype = ctypes.c_int
     user32.ScreenToClient.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
     user32.ScreenToClient.restype = ctypes.c_int
+    user32.GetClientRect.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    user32.GetClientRect.restype = ctypes.c_int
+    user32.GetWindowRect.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    user32.GetWindowRect.restype = ctypes.c_int
+    user32.AdjustWindowRectEx.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_int, ctypes.c_uint]
+    user32.AdjustWindowRectEx.restype = ctypes.c_int
+    user32.InvalidateRect.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int]
+    user32.InvalidateRect.restype = ctypes.c_int
     user32.IsZoomed.argtypes = [ctypes.c_void_p]
     user32.IsZoomed.restype = ctypes.c_int
     user32.CallWindowProcW.argtypes = [
@@ -111,18 +139,59 @@ def _call_previous(hwnd, msg, wparam, lparam):
     return user32.DefWindowProcW(handle, msg, wparam, lparam)
 
 
-def _adjust_top(hwnd, lparam):
-    """Make the caption row part of the client so no second bar is reserved."""
+def client_edges(left, top, right, bottom, zoomed, frame):
+    """Client rect for a window rectangle.
+
+    A restored window's client is the whole window, so the old frame is not left
+    as an unpainted glass strip. A zoomed window stays inside the work area.
+    """
+    if zoomed and frame > 0:
+        return (left + frame, top + frame, right - frame, bottom - frame)
+    return (left, top, right, bottom)
+
+
+def without_frame_growth(cx, cy, current_w, current_h, border_w, border_h):
+    """Cancel the one step Tk adds for a border the client now fills."""
+    if border_w > 0 and cx == current_w + border_w:
+        cx = current_w
+    if border_h > 0 and cy == current_h + border_h:
+        cy = current_h
+    return cx, cy
+
+
+def _adjust_client(hwnd, lparam):
+    """Cover the window. Do not ask the previous proc, which keeps the glass border."""
     user32, _dwm = _win32()
     rect = _RECT.from_address(_hwnd_key(lparam))
-    proposed_top = rect.top
-    _call_previous(hwnd, WM_NCCALCSIZE, 1, lparam)
-    if user32.IsZoomed(ctypes.c_void_p(_hwnd_key(hwnd))):
-        frame = user32.GetSystemMetrics(SM_CYFRAME) + user32.GetSystemMetrics(SM_CXPADDEDBORDER)
-        rect.top = proposed_top + max(frame, 0)
-    else:
-        rect.top = proposed_top
+    frame = user32.GetSystemMetrics(SM_CYFRAME) + user32.GetSystemMetrics(SM_CXPADDEDBORDER)
+    zoomed = bool(user32.IsZoomed(ctypes.c_void_p(_hwnd_key(hwnd))))
+    rect.left, rect.top, rect.right, rect.bottom = client_edges(
+        rect.left, rect.top, rect.right, rect.bottom, zoomed, max(frame, 0))
     return 0
+
+
+def _system_border(user32, hwnd):
+    style = user32.GetWindowLongPtrW(ctypes.c_void_p(_hwnd_key(hwnd)), -16) & 0xFFFFFFFF
+    rect = _RECT(0, 0, 0, 0)
+    user32.AdjustWindowRectEx(ctypes.byref(rect), style, False, 0)
+    return max(0, rect.right - rect.left), max(0, rect.bottom - rect.top)
+
+
+def _cancel_frame_growth(hwnd, lparam):
+    user32, _dwm = _win32()
+    handle = ctypes.c_void_p(_hwnd_key(hwnd))
+    if _state.get("sizing") or user32.IsZoomed(handle):
+        return
+    pos = _WINDOWPOS.from_address(_hwnd_key(lparam))
+    if pos.flags & SWP_NOSIZE or pos.cx <= 0 or pos.cy <= 0:
+        return
+    current = _RECT()
+    if not user32.GetWindowRect(handle, ctypes.byref(current)):
+        return
+    border_w, border_h = _system_border(user32, hwnd)
+    pos.cx, pos.cy = without_frame_growth(
+        pos.cx, pos.cy, current.right - current.left, current.bottom - current.top,
+        border_w, border_h)
 
 
 def _hit_test(hwnd, wparam, lparam):
@@ -137,18 +206,50 @@ def _hit_test(hwnd, wparam, lparam):
         _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
 
     pt = _POINT(ctypes.c_short(lparam & 0xFFFF).value, ctypes.c_short((lparam >> 16) & 0xFFFF).value)
-    user32.ScreenToClient(ctypes.c_void_p(_hwnd_key(hwnd)), ctypes.byref(pt))
+    handle = ctypes.c_void_p(_hwnd_key(hwnd))
+    user32.ScreenToClient(handle, ctypes.byref(pt))
+    if 0 <= pt.y < _state["caption"] and pt.x < _state["menus"]:
+        return 1  # HTCLIENT, so the menu labels receive the click
+    bounds = _RECT()
+    user32.GetClientRect(handle, ctypes.byref(bounds))
+    width = bounds.right - bounds.left
+    height = bounds.bottom - bounds.top
+    if width > RESIZE_GRIP * 2 and height > RESIZE_GRIP * 2:
+        left = pt.x < RESIZE_GRIP
+        right = pt.x >= width - RESIZE_GRIP
+        top = pt.y < RESIZE_GRIP
+        bottom = pt.y >= height - RESIZE_GRIP
+        if top and left:
+            return HTTOPLEFT
+        if top and right:
+            return HTTOPRIGHT
+        if bottom and left:
+            return HTBOTTOMLEFT
+        if bottom and right:
+            return HTBOTTOMRIGHT
+        if left:
+            return HTLEFT
+        if right:
+            return HTRIGHT
+        if bottom:
+            return HTBOTTOM
+        if top:
+            return HTTOP
     if 0 <= pt.y < _state["caption"]:
-        if pt.x < _state["menus"]:
-            return 1  # HTCLIENT, so the menu labels receive the click
         return HTCAPTION
     return None
 
 
 def _on_message(hwnd, msg, wparam, lparam):
     try:
+        if msg == WM_ENTERSIZEMOVE:
+            _state["sizing"] = True
+        elif msg == WM_EXITSIZEMOVE:
+            _state["sizing"] = False
         if msg == WM_NCCALCSIZE and wparam and lparam:
-            return _adjust_top(hwnd, lparam)
+            return _adjust_client(hwnd, lparam)
+        if msg == WM_WINDOWPOSCHANGING and lparam:
+            _cancel_frame_growth(hwnd, lparam)
         if msg == WM_NCHITTEST and lparam:
             hit = _hit_test(hwnd, wparam, lparam)
             if hit is not None:
@@ -199,6 +300,7 @@ def paint(root, _menubar, mode):
         if _state["framed"] != hwnd:
             # SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED
             user32.SetWindowPos(ctypes.c_void_p(hwnd), None, 0, 0, 0, 0, 0x0037)
+            user32.InvalidateRect(ctypes.c_void_p(hwnd), None, True)
             _state["framed"] = hwnd
     except (OSError, AttributeError):
         return

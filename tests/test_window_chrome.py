@@ -2,6 +2,7 @@
 import unittest
 
 from fetchdock.gui import progress_bar_rows
+from fetchdock.native_chrome import client_edges, without_frame_growth
 
 BG = "#242424"
 FG = "#FFFFF0"
@@ -20,6 +21,18 @@ def _open_slot(row, background, foreground):
         hole += 1
         x -= 1
     return hole if x >= 0 and row[x] == foreground else hole
+
+
+class ClientEdgeTests(unittest.TestCase):
+    def test_restored_client_fills_the_window(self):
+        self.assertEqual(client_edges(10, 20, 400, 300, False, 8), (10, 20, 400, 300))
+
+    def test_zoomed_client_stays_inside_the_frame(self):
+        self.assertEqual(client_edges(0, 0, 800, 600, True, 8), (8, 8, 792, 592))
+
+    def test_frame_growth_is_cancelled_only_when_it_is_exactly_the_border(self):
+        self.assertEqual(without_frame_growth(1296, 887, 1280, 840, 16, 47), (1280, 840))
+        self.assertEqual(without_frame_growth(1400, 900, 1200, 800, 16, 47), (1400, 900))
 
 
 class ProgressBarTests(unittest.TestCase):
