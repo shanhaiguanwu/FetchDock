@@ -464,7 +464,7 @@ class DownloaderApp(tk.Tk):
         self.resume_button = self._row_button("play", "继续此任务", self._resume)
         self.cancel_button = self._row_button("cancel", "取消此任务", self._cancel)
         self.replace_button = self._row_button("link", "更换下载地址", self._replace_url)
-        self.folder_button = self._row_button("folder", "打开所在文件夹", self._reveal_task_folder)
+        self.folder_button = self._row_button("folder", "打开文件位置", self._reveal_task_folder)
         self.folder_button.pack_forget()
 
     def _row_button(self, kind, tip, method):
@@ -1039,9 +1039,40 @@ class DownloaderApp(tk.Tk):
 
     def _reveal_task_folder(self):
         task = self._selected_task()
-        folder = getattr(task, "output_dir", "") if task else ""
+        if task is None or task.state != "done":
+            return
+        path = getattr(task, "final_path", None)
+        if os.name == "nt" and path and os.path.isfile(path):
+            try:
+                self._select_in_explorer(os.path.abspath(path))
+                return
+            except OSError:
+                pass
+        folder = task.output_dir
         if folder and os.path.isdir(folder):
             self._open_path(folder)
+
+    @staticmethod
+    def _select_in_explorer(path):
+        import ctypes
+
+        shell = ctypes.OleDLL("shell32")
+        ole = ctypes.WinDLL("ole32")
+        pointer = ctypes.c_void_p
+        shell.SHParseDisplayName.argtypes = [ctypes.c_wchar_p, pointer, ctypes.POINTER(pointer), ctypes.c_ulong, pointer]
+        shell.SHOpenFolderAndSelectItems.argtypes = [pointer, ctypes.c_uint, pointer, ctypes.c_ulong]
+        ole.CoTaskMemFree.argtypes = [pointer]
+        ole.CoTaskMemFree.restype = None
+        ole.CoUninitialize.restype = None
+        if ole.CoInitialize(None) < 0:
+            raise OSError("Unable to initialize the Windows shell")
+        item = pointer()
+        try:
+            shell.SHParseDisplayName(path, None, ctypes.byref(item), 0, None)
+            shell.SHOpenFolderAndSelectItems(item, 0, None, 0)
+        finally:
+            ole.CoTaskMemFree(item)
+            ole.CoUninitialize()
 
     def _open_path(self, path):
         try:
