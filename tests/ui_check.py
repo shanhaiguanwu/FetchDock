@@ -312,6 +312,14 @@ def main():
             app.update()
             assert app.folder_button.winfo_ismapped(), "Folder button missing when a hovered task completes"
             assert app._row_actions.winfo_x() + app._row_actions.winfo_width() <= app.tree.winfo_width()
+            final_file = completed_folder / "已完成, 媒体文件.mp4"
+            final_file.write_bytes(b"fixture")
+            completed.final_path = str(final_file)
+            if os.name == "nt":
+                with patch.object(app, "_select_in_explorer") as select_file:
+                    app.folder_button.invoke()
+                    select_file.assert_called_once_with(str(final_file))
+            completed.final_path = str(completed_folder / "removed.mp4")
             with patch.object(app, "_open_path") as open_path:
                 app.folder_button.invoke()
                 open_path.assert_called_once_with(str(completed_folder))
