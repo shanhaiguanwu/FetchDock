@@ -1,8 +1,8 @@
-# FetchDock 2.0.8 Windows x64
+# FetchDock 2.0.10 Windows x64
 
 ## 安装与升级
 
-从 [Windows x64 2.0.8 发布页](https://github.com/shanhaiguanwu/FetchDock/releases/tag/FetchDock-v2.0.8) 下载 `FetchDock-2.0.8-windows-x64-setup.exe`。安装程序默认使用 `D:\Program Files\FetchDock`，也可以在向导中选择目录。安装完成后，从开始菜单启动 FetchDock。Windows 发行包内置 Python、tkinter、AES-128 HLS 解密依赖、FFmpeg、ffprobe 和 yt-dlp。
+从 [Windows x64 2.0.10 发布页](https://github.com/shanhaiguanwu/FetchDock/releases/tag/FetchDock-v2.0.10) 下载 `FetchDock-2.0.10-windows-x64-setup.exe`。安装程序默认使用 `D:\Program Files\FetchDock`，也可以在向导中选择目录。安装完成后，从开始菜单启动 FetchDock。Windows 发行包内置 Python、tkinter、AES-128 HLS 解密依赖、FFmpeg、ffprobe 和 yt-dlp。
 
 覆盖升级时，先退出 FetchDock，再选择原安装目录。便携版使用 `windows-x64-portable.zip`，完整解压后直接运行 `FetchDock.exe`。手动升级便携版时，退出旧程序后将新版便携 ZIP 解压到单独目录，再运行其中的 `FetchDock.exe`。
 
@@ -11,7 +11,7 @@
 从同一发布页下载 `SHA256SUMS.txt`。在两个文件所在的目录中执行以下 PowerShell 命令。输出 `SHA-256 一致` 表示校验通过。
 
 ```powershell
-$file = 'FetchDock-2.0.8-windows-x64-setup.exe'
+$file = 'FetchDock-2.0.10-windows-x64-setup.exe'
 $line = @(Get-Content -LiteralPath 'SHA256SUMS.txt' | Where-Object { ($_ -split '\s+', 2)[1] -eq $file })
 if ($line.Count -ne 1) { throw '校验清单中找不到唯一的安装包条目' }
 $expected = ($line[0] -split '\s+', 2)[0]
@@ -32,9 +32,9 @@ if ($actual -ne $expected) { throw 'SHA-256 不一致' }
 
 ## 自动更新
 
-桌面程序启动 15 秒后检查更新，运行中每 6 小时检查一次，也可以点击底部「检查更新」。更新器优先匿名访问公开 Release。
+桌面程序启动 15 秒后检查更新，运行中每 6 小时检查一次。也可打开「帮助 → 检查更新」，在版本页手动检查。更新器优先匿名访问公开 Release。
 
-从 2.0.7 起，桌面版从 `shanhaiguanwu/FetchDock` 检查更新。2.0.6 及更早的安装包继续访问 `shanhaiguanwu/Codex_workspace`。手动下载 2.0.8 覆盖安装即可切换更新来源。
+从 2.0.7 起，桌面版从 `shanhaiguanwu/FetchDock` 检查更新。2.0.6 及更早的安装包继续访问 `shanhaiguanwu/Codex_workspace`。手动下载最新安装包覆盖安装即可切换更新来源。
 
 需要凭据时，更新器可复用本机已有的 GitHub Git 登录凭据。也可以在「更新凭据」中输入仅限更新源仓库、Contents 只读权限的细粒度令牌，Windows DPAPI 会在本机加密保存。
 
@@ -52,4 +52,4 @@ if ($actual -ne $expected) { throw 'SHA-256 不一致' }
 
 此仓库包含对应源码和构建脚本。已发布版本见 [GitHub Releases](https://github.com/shanhaiguanwu/FetchDock/releases)。
 
-发行包的许可证明细见[第三方组件清单](THIRD_PARTY.md)。2.0.8 安装包未签名，使用发布页的 SHA-256 清单核对文件。
+发行包的许可证明细见[第三方组件清单](THIRD_PARTY.md)。使用发布页的 SHA-256 清单核对安装包。
