@@ -8,6 +8,7 @@ FetchDock 的架构决策记录。每条 ADR 记录一个**不可轻易逆转**�
 | [0001](0001-zero-dependency.md) | 核心依赖与 Windows 发行边界 | 已采纳 | 标准库核心、媒体组件、可选 TLS 后端 |
 | [0002](0002-resume-identity.md) | 用 ETag + 总长度作为续传身份 | 已采纳 | 断点续传正确性、进度表设计 |
 | [0003](0003-loopback-bridge.md) | 桥接服务只监听回环地址 | 已采纳 | 本地服务安全、CORS、脱敏 |
+| [0004](0004-mirror-failover.md) | 探测失败后自动测速并推荐换源 | 已采纳 | 镜像映射、换源重下、测速策略 |
 
 ## 什么该写成 ADR
 
@@ -32,5 +33,6 @@ FetchDock 的架构决策记录。每条 ADR 记录一个**不可轻易逆转**�
 ## 相关文档
 
 - [`../GLOSSARY.md`](../GLOSSARY.md) — 术语表
+- [`../MIRROR_SOURCES.md`](../MIRROR_SOURCES.md) — 国内镜像源实测清单
 - [`../../README.md`](../../README.md) — 用户文档
 - [`../实现与验证结果.md`](../实现与验证结果.md) — 实现记录与验证数据
