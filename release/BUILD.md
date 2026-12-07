@@ -49,6 +49,6 @@ $lines = foreach ($file in $files) {
 
 检查发行说明 `release/RELEASE-<版本>.md`，再运行 `python release/publish.py`。发布后使用公开下载链接检查安装包，并按[安装说明](INSTALL.md#核对安装包)核对 SHA-256。
 
-纯浏览器版单独构建。在项目根目录运行 `powershell -File release/build-browser-only.ps1`，ZIP 输出到 `.publish/artifacts/`。
+纯浏览器版单独构建。在项目根目录运行 `powershell -File release/build-browser-only.ps1`，ZIP 输出到 `.publish/artifacts/`。用 `python release/publish.py --browser-only` 发布到独立的浏览器版标签，SHA-256 会写入发行说明。
 
 `release/publish.py` 使用环境令牌或 Git 凭据助手中的 GitHub 凭据，在内存中完成认证。脚本先创建草稿，上传并核对每个附件的大小和 SHA-256，再将桌面正式版本设为独立仓库的 Latest。已有正式版本受脚本保护。
