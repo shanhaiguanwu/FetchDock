@@ -42,6 +42,7 @@ from .app_version import VERSION
 from .paths import APP_ROOT
 from . import updater
 from . import tls_backend
+from . import mirror_source
 from .aria2_rpc import Aria2Service
 
 try:
@@ -263,9 +264,16 @@ class DownloaderApp(tk.Tk):
         self._update_events = queue.Queue()
         self._update_busy = False
         self._pending_update = None
+        # 镜像测速：探测失败后由后台线程测速，主线程只负责弹窗
+        self._mirror_queue = queue.Queue()   # (task, rows, best) 待弹窗的测速结果
+        self._mirror_prompted = set()        # id(task)，每个任务只弹一次
+        self._mirror_measuring = False       # 手动测速进行中
+        self._mirror_result = None           # 最近一次手动测速结果（由 _cfg 恢复）
         self._extension_version = json.loads((APP_ROOT / "browser_ext" / "manifest.json").read_text(encoding="utf-8"))["version"]
 
         self._cfg = load_config()
+        saved = self._cfg.get("mirror_last_result")
+        self._mirror_result = saved if isinstance(saved, dict) else None
         saved_theme = self._cfg.get("theme")
         self.theme_mode = "light" if saved_theme == "light" else "dark"
         if os.environ.get("TDM_BROWSER_START") == "1":
@@ -805,6 +813,7 @@ class DownloaderApp(tk.Tk):
 
         self._add_settings_page("resume", "恢复断点任务", self._page_resume)
         self._add_settings_page("proxy", "代理与自动续链", self._page_proxy)
+        self._add_settings_page("mirror", "镜像测速", self._page_mirror)
         self._add_settings_page("theme", "主题", self._page_theme)
         self._add_settings_page("bridge", "浏览器增强", self._page_bridge)
         self._add_settings_page("bridge_help", "安装说明", self._page_bridge_help)
@@ -868,6 +877,28 @@ class DownloaderApp(tk.Tk):
         ttk.Entry(self.advanced_panel, textvariable=self.refresh_cmd_var, width=42).pack(fill="x", pady=(4, 2))
         ttk.Label(self.advanced_panel, text=self._refresh_help_text(), wraplength=420,
                   style="Small.TLabel").pack(anchor="w", pady=(8, 0))
+
+    def _page_mirror(self, page):
+        """镜像测速设置页：开关、手动测速、最近一次结果。"""
+        ttk.Label(page, text="镜像测速", style="Section.TLabel").pack(anchor="w")
+        ttk.Label(page, text="下载源探测失败时，自动对直连和可用镜像测速，"
+                             "并在有更快来源时询问是否换源。换源会丢弃已下载内容。",
+                  wraplength=420, style="Small.TLabel").pack(anchor="w", pady=(8, 12))
+        self.mirror_auto_var = tk.BooleanVar(
+            value=bool(self._cfg.get("mirror_autotest", True)))
+        ttk.Checkbutton(page, text="探测失败时自动测速", variable=self.mirror_auto_var,
+                        command=self._save_settings).pack(anchor="w")
+        actions = ttk.Frame(page)
+        actions.pack(anchor="w", pady=(12, 0))
+        self.mirror_test_button = ttk.Button(actions, text="立即测速",
+                                             command=self._start_manual_speed_test)
+        self.mirror_test_button.pack(side="left")
+        ttk.Button(actions, text="清空结果",
+                   command=self._clear_mirror_result).pack(side="left", padx=(8, 0))
+        self.mirror_result_var = tk.StringVar(value="")
+        ttk.Label(page, textvariable=self.mirror_result_var, wraplength=420,
+                  justify="left", style="Small.TLabel").pack(anchor="w", pady=(12, 0))
+        self._render_mirror_result()
 
     def _page_theme(self, page):
         ttk.Label(page, text="主题", style="Section.TLabel").pack(anchor="w")
@@ -1665,7 +1696,8 @@ class DownloaderApp(tk.Tk):
         return DownloadTask(url, out, threads=threads, max_rate=rate,
                             filename=filename, on_log=self._enqueue_log,
                             on_state=self._enqueue_state, proxy=proxy,
-                            refresh=refresh, extra_headers=extra_headers, source_url=source_url)
+                            refresh=refresh, extra_headers=extra_headers, source_url=source_url,
+                            on_probe_failed=self._on_probe_failed)
 
     def _register_task(self, task, kind, rate, proxy="", restored=False, queued=False):
         self.tasks.append(task)
@@ -2514,6 +2546,213 @@ class DownloaderApp(tk.Tk):
         if self._bridge_folder_items:
             self.after(0, self._choose_bridge_folder)
 
+    # -------------------- 镜像测速与换源 --------------------
+
+    def _auto_mirror_enabled(self):
+        # tk.Tk.__getattr__ 在未初始化实例上会无限递归，而本方法可能从下载线程
+        # 在界面尚未建好时调用，因此必须绕过它直接取实例字典。
+        var = self.__dict__.get("mirror_auto_var")
+        if var is None:
+            return True
+        try:
+            return bool(var.get())
+        except Exception:
+            return True                  # 读不到就按默认开启，不阻断下载
+
+    def _current_proxy(self):
+        """读取代理框；界面未建好或读不到时按无代理处理。
+
+        同样绕过 tk.Tk.__getattr__：本方法会在下载线程里被调用。
+        """
+        var = self.__dict__.get("proxy_var")
+        if var is None:
+            return None
+        try:
+            return var.get().strip() or None
+        except Exception:
+            return None
+
+    def _on_probe_failed(self, task, exc):
+        """探测失败钩子（下载线程调用）：后台测速，结果投递给主线程弹窗。"""
+        if not self._auto_mirror_enabled():
+            return
+        if id(task) in self._mirror_prompted:
+            return
+        if not mirror_source.has_mirror(task.url):
+            return                        # 无镜像候选：不测速、不弹窗
+        self._mirror_prompted.add(id(task))
+        proxy = self._current_proxy()
+        url = task.url
+
+        def work():
+            try:
+                rows = mirror_source.measure_all(
+                    mirror_source.candidates_for(url), proxy=proxy)
+                best = mirror_source.recommend(rows)
+                if best:
+                    self._mirror_queue.put((task, rows, best))
+            except Exception as err:      # 测速异常静默忽略，不影响下载
+                self._enqueue_log("镜像测速失败：%s" % err)
+
+        threading.Thread(target=work, daemon=True, name="mirror-probe").start()
+
+    def _handle_mirror_prompts(self):
+        """主线程消费测速结果并弹窗（一次只弹一个，避免窗口叠加）。"""
+        try:
+            task, rows, best = self._mirror_queue.get_nowait()
+        except queue.Empty:
+            return
+        if task not in self.tasks or task.state not in ("error", "expired"):
+            return                        # 任务已取消或已恢复：丢弃结果
+        self._prompt_mirror(task, rows, best)
+
+    def _prompt_mirror(self, task, rows, best):
+        """弹窗展示测速结果，让用户选择镜像或直连。"""
+        label = task.filename or os.path.basename(task.url) or task.url
+        dropped = task.downloaded_total()
+        lines = ["任务「%s」探测失败：" % label,
+                 redact_log(task.error or "原因未知"), "", "已对以下来源测速：", ""]
+        for row in rows:
+            if row.get("ok"):
+                lines.append("  %-16s 连通   %4d ms   %s/s%s" % (
+                    row["name"], row.get("ttfb_ms") or 0,
+                    human_size(row.get("speed") or 0),
+                    "   ★ 推荐" if row is best else ""))
+            else:
+                lines.append("  %-16s 失败   %s" % (
+                    row["name"], row.get("error") or "不可用"))
+        lines.append("")
+        if dropped > 0:
+            lines.append("换源说明：换到镜像后将从头下载，已下载的 %s 将被丢弃。"
+                         % human_size(dropped))
+        else:
+            lines.append("换源说明：当前尚无已下载内容，换源无损失。")
+        lines.append("镜像文件可能比原站旧（镜像同步有延迟）。")
+        choice = self._ask_mirror_choice("\n".join(lines))
+        if choice == "mirror" and task in self.tasks:
+            self._switch_to_mirror(task, best["url"], dropped)
+
+    def _ask_mirror_choice(self, text):
+        """三选一弹窗：返回 'mirror' / 'direct' / 'cancel'。可被测试替换。"""
+        dialog = tk.Toplevel(self)
+        dialog.title("网络质量检测")
+        dialog.transient(self)
+        dialog.configure(bg=self._bg)
+        dialog.resizable(False, False)
+        frame = ttk.Frame(dialog, padding=(18, 14))
+        frame.pack(fill="both", expand=True)
+        ttk.Label(frame, text=text, wraplength=520, justify="left").pack(anchor="w")
+        result = {"choice": "cancel"}
+        box = ttk.Frame(frame)
+        box.pack(fill="x", pady=(14, 0))
+
+        def pick(value):
+            result["choice"] = value
+            dialog.destroy()
+
+        ttk.Button(box, text="使用镜像（重下）", style="Primary.TButton",
+                   command=lambda: pick("mirror")).pack(side="right")
+        ttk.Button(box, text="保持直连",
+                   command=lambda: pick("direct")).pack(side="right", padx=(0, 8))
+        ttk.Button(box, text="取消",
+                   command=lambda: pick("cancel")).pack(side="right", padx=(0, 8))
+        dialog.protocol("WM_DELETE_WINDOW", lambda: pick("cancel"))
+        try:
+            dialog.grab_set()
+        except tk.TclError:
+            pass
+        self.wait_window(dialog)
+        return result["choice"]
+
+    def _switch_to_mirror(self, task, url, dropped):
+        """换源并（受并行上限约束地）重新下载。"""
+        try:
+            task.switch_source(url)
+        except (ValueError, RuntimeError) as exc:
+            messagebox.showerror("无法换源", str(exc), parent=self)
+            return
+        self._log("用户选择使用镜像 %s，已丢弃 %s" % (url, human_size(dropped)))
+        if self._running_count() >= self.max_concurrent:
+            task.state = "queued"
+            self._log("并行任务已达上限（%d），该任务将排队等待。" % self.max_concurrent)
+        else:
+            task.start()
+        self._save_pending_tasks()
+
+    # -------------------- 手动测速与结果展示 --------------------
+
+    def _start_manual_speed_test(self):
+        """对内置镜像入口与当前直连各测一次（与具体任务无关）。"""
+        if self._mirror_measuring:
+            return
+        self._mirror_measuring = True
+        self.mirror_test_button.configure(state="disabled", text="测速中…")
+        self.mirror_result_var.set("正在测速，请稍候…")
+        proxy = self._current_proxy()
+        targets = [{"name": "直连", "url": "https://huggingface.co/gpt2/resolve/main/config.json",
+                    "mirror": False}]
+        for host, entries in mirror_source.MIRROR_MAP.items():
+            for name, _transform, arg in entries:
+                probe = arg if str(arg).startswith("http") else "https://%s/gpt2/resolve/main/config.json" % arg
+                if not any(row["url"] == probe for row in targets):
+                    targets.append({"name": name, "url": probe, "mirror": True})
+        targets = targets[:mirror_source.MAX_CANDIDATES]
+
+        def work():
+            try:
+                rows = mirror_source.measure_all(targets, proxy=proxy)
+                self.after(0, lambda: self._finish_manual_speed_test(rows))
+            except Exception as err:
+                self.after(0, lambda: self._finish_manual_speed_test(
+                    [], error=str(err)))
+
+        threading.Thread(target=work, daemon=True, name="mirror-manual").start()
+
+    def _finish_manual_speed_test(self, rows, error=""):
+        self._mirror_measuring = False
+        button = getattr(self, "mirror_test_button", None)
+        if button is not None:
+            button.configure(state="normal", text="立即测速")
+        if error:
+            self.mirror_result_var.set("测速失败：%s" % error)
+            return
+        self._mirror_result = {
+            "time": time.strftime("%Y-%m-%d %H:%M"),
+            "rows": [{"name": row.get("name", ""),
+                      "ok": bool(row.get("ok")),
+                      "ttfb_ms": int(row.get("ttfb_ms") or 0),
+                      "speed": float(row.get("speed") or 0.0),
+                      "error": str(row.get("error") or "")[:80]}
+                     for row in rows],
+        }
+        self._render_mirror_result()
+        self._save_settings()
+
+    def _render_mirror_result(self):
+        """把最近一次测速结果渲染成文本（不含任何用户链接或凭据）。"""
+        var = getattr(self, "mirror_result_var", None)
+        if var is None:
+            return
+        data = self._mirror_result
+        if not data or not data.get("rows"):
+            var.set("尚未测速。点击「立即测速」查看当前网络下各来源的连通性与速度。")
+            return
+        lines = ["最近一次测速（%s）" % data.get("time", "未知")]
+        for row in data["rows"][:mirror_source.MAX_CANDIDATES]:
+            if row.get("ok"):
+                lines.append("  %-16s 连通   %4d ms   %s/s" % (
+                    row["name"], row.get("ttfb_ms") or 0,
+                    human_size(row.get("speed") or 0)))
+            else:
+                lines.append("  %-16s 失败   %s" % (
+                    row["name"], row.get("error") or "不可用"))
+        var.set("\n".join(lines))
+
+    def _clear_mirror_result(self):
+        self._mirror_result = None
+        self._render_mirror_result()
+        self._save_settings()
+
     def _handle_expired_tasks(self):
         """轮询发现「源已过期」的任务时弹一次换址提示（不重复打扰）。"""
         for t in self.tasks:
@@ -2575,6 +2814,7 @@ class DownloaderApp(tk.Tk):
         if self._process_updates():
             return
         if not self._bridge_folder_items:
+            self._handle_mirror_prompts()
             self._handle_expired_tasks()
         self._try_start_queued()
         now = time.time()
@@ -2726,6 +2966,8 @@ class DownloaderApp(tk.Tk):
             "refresh_cmd": self.refresh_cmd_var.get().strip(),
             "browser_bridge": bool(self.bridge_var.get()),
             "tls_impersonate": bool(self.tls_var.get()),
+            "mirror_autotest": self._auto_mirror_enabled(),
+            "mirror_last_result": self._mirror_result,
             "bridge_port": (self.bridge.port if self.bridge
                             else self._cfg.get("bridge_port")),
         })

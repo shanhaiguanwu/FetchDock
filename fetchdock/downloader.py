@@ -361,7 +361,8 @@ class DownloadTask:
 
     def __init__(self, url, output_dir, threads=8, max_rate=0,
                  filename=None, on_log=None, on_state=None, context=None,
-                 proxy=None, refresh=None, extra_headers=None, source_url=None):
+                 proxy=None, refresh=None, extra_headers=None, source_url=None,
+                 on_probe_failed=None):
         """
         :param url:       下载地址（http/https）
         :param output_dir: 保存目录
@@ -377,6 +378,9 @@ class DownloadTask:
         :param extra_headers: 可选附加请求头 dict（如 Referer/Cookie，
                            浏览器扩展投递任务时使用）
         :param source_url: 原始下载入口；过期后重新访问，以获取新的跳转地址
+        :param on_probe_failed: 可选回调，探测阶段出现「连接类失败」时调用：
+                           on_probe_failed(task, exc)。仅通知，不改变任务状态；
+                           供界面发起镜像测速并让用户决定是否换源。
         """
         if source_url and not valid_download_url(source_url):
             raise ValueError("原始下载入口必须是有效的 HTTP/HTTPS 地址")
@@ -390,6 +394,7 @@ class DownloadTask:
         self.context = context
         self.proxy = (proxy or "").strip() or None
         self._refresh_hook = refresh    # 续链回调（可为 None）
+        self._on_probe_failed = on_probe_failed  # 探测失败通知（可为 None）
         self.extra_headers = dict(extra_headers or {})  # 附加请求头
         self.filename = filename or ""
         self._on_log = on_log
@@ -475,6 +480,45 @@ class DownloadTask:
         if not valid_download_url(url):
             raise ValueError("请输入有效的 HTTP/HTTPS 下载地址")
         self._pending_url = hf_source_url(url) or url
+
+    def switch_source(self, url):
+        """换源重下：丢弃全部已下载内容后改用新地址。
+
+        与 replace_url 的区别：镜像源的 ETag 由镜像站自行生成，与原站必然不同，
+        按 ADR-0002 的身份规则无法续传；因此这里**主动清理**数据文件与元数据，
+        进度归零，而不是放宽 _check_identity() 的校验。
+
+        调用方（界面）必须先向用户说明将丢失的已下载字节数。
+        返回被丢弃的字节数。
+        """
+        if not valid_download_url(url):
+            raise ValueError("请输入有效的 HTTP/HTTPS 下载地址")
+        if self.state in ("running", "probing", "merging"):
+            raise RuntimeError("请先暂停或等待任务结束，再更换下载源")
+        dropped = self.downloaded_total()
+        with self._lock:
+            self._cleanup()
+            self._pending_url = None
+            self.url = url
+            self.source_url = None
+            # 身份与进度全部失效：镜像不是同一个文件，不能续传
+            self.total = None
+            self._etag = None
+            self._content_type = None
+            self._downloaded = 0
+            self._resume_bytes = 0
+            self._segment_downloaded = {}
+            self._segments = []
+            self._use_range = True
+            self._degraded = False
+            self._refresh_rounds = 0
+            self._refresh_strikes = 0
+            self._refresh_last_bytes = None
+        self.error = None
+        self._set_state("idle")
+        self._log("已切换下载源并清空已有分片（丢弃 %d 字节）: %s"
+                  % (dropped, url))
+        return dropped
 
     def pause(self):
         """暂停下载（保留分片与元数据，可继续）。"""
@@ -784,6 +828,26 @@ class DownloadTask:
         filename = infer_filename(self.url, cd)
         return total, accept_ranges, filename, ctype, etag, final_url
 
+    def _notify_probe_failed(self, exc):
+        """探测阶段出现连接类失败时通知界面（只通知，不改变任务状态）。
+
+        过期类错误（401/403/404/410）不通知：换镜像解决不了链接失效或权限问题，
+        交给既有的续链流程。回调自身的异常一律吞掉，绝不影响下载流程。
+        """
+        hook = self._on_probe_failed
+        if hook is None or self._cancel_evt.is_set():
+            return
+        try:
+            from . import mirror_source
+        except Exception:
+            return
+        try:
+            if not mirror_source.is_connection_failure(exc):
+                return
+            hook(self, exc)
+        except Exception as err:
+            self._log("探测失败通知异常：%s" % err)
+
     # -------------------- 主流程 --------------------
 
     def _run(self):
@@ -818,6 +882,11 @@ class DownloadTask:
                         if self._handle_expiry():
                             continue
                         return
+                    self._notify_probe_failed(e)
+                    raise
+                except Exception as e:
+                    # 连接类失败（DNS/超时/TLS/连接重置）：通知界面可发起镜像测速
+                    self._notify_probe_failed(e)
                     raise
             if self._cancel_evt.is_set():
                 raise CancelledError()
