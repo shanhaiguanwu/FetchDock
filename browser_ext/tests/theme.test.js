@@ -7,6 +7,30 @@ const { JSDOM } = require("jsdom");
 const source = name => readFileSync(join(__dirname, "..", name), "utf8");
 const settle = () => new Promise(resolve => setImmediate(resolve));
 
+test("extension settings restore and save the download location preference", () => {
+  const dom = new JSDOM(source("options.html"), { runScripts: "outside-only" });
+  let saved;
+  dom.window.chrome = {
+    permissions: { async contains() { return false; } },
+    runtime: { id: "test" },
+    storage: { sync: {
+      get(defaults, callback) { callback({ ...defaults, tdm_save_location: "ask" }); },
+      set(values, callback) { saved = values.tdm_save_location; callback(); },
+    } },
+  };
+  try {
+    dom.window.eval(source("options.js"));
+    const field = dom.window.document.getElementById("save-location");
+    assert.equal(field.disabled, false);
+    assert.equal(field.value, "ask");
+    field.value = "default";
+    field.dispatchEvent(new dom.window.Event("change"));
+    assert.equal(saved, "default");
+  } finally {
+    dom.window.close();
+  }
+});
+
 test("both extension pages restore and share the reversible theme", async () => {
   const listeners = [];
   let saved = "light";

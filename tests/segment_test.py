@@ -7,6 +7,7 @@ import re
 import tempfile
 import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 import xml.etree.ElementTree as ET
 
@@ -108,6 +109,65 @@ class SegmentTests(unittest.TestCase):
         task._finalize()
         self.assertEqual(Path(task.final_path).read_bytes(), payload)
 
+    def test_running_range_download_applies_higher_and_lower_thread_limits(self):
+        payload = bytes(range(128))
+        task = DownloadTask("https://example.invalid/file", self.temp.name,
+                            filename="file.bin", threads=1)
+        task.total = len(payload)
+        task.final_path = str(Path(self.temp.name) / task.filename)
+        task._plan()
+        donor_waiting, helper_waiting = threading.Event(), threading.Event()
+        let_donor_read, let_helper_read = threading.Event(), threading.Event()
+        helper_closed = threading.Event()
+        resumed = []
+
+        class HeldResponse(Response):
+            def __init__(self, body, content_range, waiting, release, closed=None):
+                super().__init__(body, content_range)
+                self.waiting, self.release, self.closed_event = waiting, release, closed
+
+            def read(self, amount):
+                if self.tell() == 8:
+                    self.waiting.set()
+                    if not self.release.wait(5):
+                        raise TimeoutError("test segment was never released")
+                return super().read(amount)
+
+            def close(self):
+                if self.closed_event is not None:
+                    self.closed_event.set()
+                super().close()
+
+        def fetch(request, **_kwargs):
+            start, end = map(int, request.get_header("Range")[6:].split("-"))
+            body = payload[start:end + 1]
+            content_range = "bytes %d-%d/%d" % (start, end, len(payload))
+            if start == 0:
+                return HeldResponse(body, content_range, donor_waiting, let_donor_read)
+            if start == 68:
+                return HeldResponse(body, content_range, helper_waiting, let_helper_read, helper_closed)
+            resumed.append(start)
+            return Response(body, content_range)
+
+        with patch("fetchdock.downloader.http_open", side_effect=fetch), \
+                patch("fetchdock.downloader.CHUNK_SIZE", 8), patch("fetchdock.downloader.MIN_SPLIT_SIZE", 16), \
+                ThreadPoolExecutor(max_workers=1) as worker:
+            result = worker.submit(task._run_segments)
+            try:
+                self.assertTrue(donor_waiting.wait(3))
+                task.set_thread_limit(2)
+                self.assertTrue(helper_waiting.wait(3), "raising the limit must start a second request")
+                task.set_thread_limit(1)
+                let_helper_read.set()
+                self.assertTrue(helper_closed.wait(3), "the extra request must close before the original finishes")
+            finally:
+                let_helper_read.set()
+                let_donor_read.set()
+            self.assertEqual(result.result(timeout=5), "ok")
+        self.assertEqual(resumed, [84])
+        task._finalize()
+        self.assertEqual(Path(task.final_path).read_bytes(), payload)
+
     def test_failed_checkpoint_does_not_split_an_active_range(self):
         task = DownloadTask("https://example.invalid/file", self.temp.name, threads=2)
         task._segments = [(0, 0, 15), (1, 16, 31)]
@@ -128,6 +188,37 @@ class SegmentTests(unittest.TestCase):
         with patch("fetchdock.downloader.http_open", return_value=response):
             self.assertEqual(task._run_segments(), "ok")
         self.assertEqual(task.get_segments(), [("01", 5, None, "B")])
+
+    def test_hls_applies_live_limit_to_waiting_fragments(self):
+        task = HlsDownloader("https://example.invalid/list.m3u8", self.temp.name, max_workers=1)
+        started = [threading.Event() for _ in range(3)]
+        release = [threading.Event() for _ in range(2)]
+        request_lock = threading.Lock()
+        requests = []
+
+        def fetch(url, *_args):
+            with request_lock:
+                index = len(requests)
+                requests.append(url)
+                started[index].set()
+            if index < len(release) and not release[index].wait(5):
+                raise TimeoutError("test fragment was never released")
+            return b"ts"
+
+        with patch.object(task, "_fetch_segment", side_effect=fetch), ThreadPoolExecutor(max_workers=1) as worker:
+            merged = worker.submit(task._download_all, ["a.ts", "b.ts", "c.ts"], None, 0)
+            try:
+                self.assertTrue(started[0].wait(3))
+                self.assertFalse(started[1].is_set())
+                task.set_thread_limit(2)
+                self.assertTrue(started[1].wait(3))
+                task.set_thread_limit(1)
+                release[1].set()
+                self.assertFalse(started[2].wait(0.1))
+            finally:
+                for event in release:
+                    event.set()
+            self.assertEqual(Path(merged.result(timeout=5)).read_bytes(), b"tststs")
 
     def test_hls_counts_successes_and_ignores_dry_probe(self):
         task = HlsDownloader("https://example.invalid/list.m3u8", self.temp.name)

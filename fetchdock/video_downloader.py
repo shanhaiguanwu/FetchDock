@@ -90,42 +90,55 @@ class VideoDownloader:
         self._worker = None
 
     # ---------------- 对外接口 ----------------
+    def set_thread_limit(self, limit):
+        self.max_workers = max(1, int(limit))
+
     def start(self):
         if self.state not in ("idle", "error"):
             return
         os.makedirs(self.output_dir, exist_ok=True)
-        self._worker = threading.Thread(target=self._run, daemon=True,
+        previous = self._worker
+        self._set_state("probing")
+
+        def run():
+            if previous is not None:
+                previous.join()
+            with self._lock:
+                if threading.current_thread() is not self._worker or self.state != "probing":
+                    return
+                self._paused = False
+                self._cancel_evt.clear()
+            self._run()
+
+        self._worker = threading.Thread(target=run, daemon=True,
                                         name="video-%s" % id(self))
         self._worker.start()
 
     def cancel(self, keep_parts=True):
-        self._paused = False
-        self._cancel_evt.set()
-        if self._proc and self._proc.poll() is None:
-            try:
-                self._proc.terminate()
-            except Exception:
-                pass
-        self._set_state("cancelled")
+        self._stop("cancelled")
 
     def pause(self):
         """停止当前 yt-dlp 进程但保留其临时文件，之后可继续。"""
         if self.state not in ("running", "probing"):
             return
-        self._paused = True
-        self._cancel_evt.set()
-        if self._proc and self._proc.poll() is None:
+        self._stop("paused")
+
+    def _stop(self, state):
+        with self._lock:
+            self._paused = state == "paused"
+            self._cancel_evt.set()
+            self.state = state
+            process = self._proc
+        if process and process.poll() is None:
             try:
-                self._proc.terminate()
-            except Exception:
+                process.terminate()
+            except OSError:
                 pass
-        self._set_state("paused")
+        self._log("状态: %s" % state)
 
     def resume(self):
         """重新调用 yt-dlp；它会自动复用已存在的临时下载文件。"""
         if self.state in ("paused", "error", "cancelled"):
-            self._paused = False
-            self._cancel_evt.clear()
             self.error = None
             self.state = "idle"
             self.start()
@@ -173,12 +186,20 @@ class VideoDownloader:
         self.state = st
         self._log("状态: %s" % st)
 
+    def _finish(self, error=None):
+        with self._lock:
+            if self._cancel_evt.is_set():
+                return
+            self.error = error
+            self.state = state = "error" if error else "done"
+        self._log("状态: %s" % state)
+        if not error:
+            self._log("下载完成: %s" % (self.final_path or self.url))
+
     def _run(self):
-        self._set_state("probing")
         ytdlp = find_ytdlp()
         if not ytdlp:
-            self.error = "未找到 yt-dlp（可安装 TDM Fast 或加入 PATH）"
-            self._set_state("error")
+            self._finish("未找到 yt-dlp（可安装 TDM Fast 或加入 PATH）")
             return
         fdir = find_ffmpeg_dir()
         args = [ytdlp, "--encoding", "utf-8", "--no-playlist", "--no-warnings",
@@ -202,20 +223,32 @@ class VideoDownloader:
         args.append(self.url)
         self._log("yt-dlp: %s" % " ".join(args))
 
+        if self._cancel_evt.is_set():
+            return
         try:
-            self._proc = subprocess.Popen(
+            process = subprocess.Popen(
                 args, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                 text=True, encoding="utf-8", errors="replace",
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         except Exception as e:
-            self.error = str(e)
-            self._set_state("error")
+            self._finish(str(e) or type(e).__name__)
             return
 
-        self._set_state("running")
-        reader = threading.Thread(target=self._read_output, daemon=True)
+        with self._lock:
+            self._proc = process
+            stopped = self._cancel_evt.is_set()
+            if not stopped:
+                self.state = "running"
+        if stopped:
+            try:
+                process.terminate()
+            except OSError:
+                pass
+        else:
+            self._log("状态: running")
+        reader = threading.Thread(target=self._read_output, args=(process,), daemon=True)
         reader.start()
-        code = self._proc.wait()
+        code = process.wait()
         reader.join(timeout=2)
         if self._cancel_evt.is_set():
             if self._paused:
@@ -224,17 +257,15 @@ class VideoDownloader:
                 self._log("下载已取消")
             return
         if code != 0:
-            self.error = "yt-dlp 退出码 %d（可能需要登录/风控或该站点不支持）" % code
-            self._set_state("error")
+            self._finish("yt-dlp 退出码 %d（可能需要登录/风控或该站点不支持）" % code)
             return
-        self._set_state("done")
-        self._log("下载完成: %s" % (self.final_path or self.url))
+        self._finish()
 
-    def _read_output(self):
+    def _read_output(self, process):
         """读取 yt-dlp 输出：解析进度、Destination 与合并路径。"""
-        for line in self._proc.stdout:
+        for line in process.stdout:
             self._parse_line(line)
-        for line in self._proc.stderr:
+        for line in process.stderr:
             self._parse_line(line)
 
     def _parse_line(self, line):

@@ -26,7 +26,7 @@ import urllib.request
 from .transfer import redact_log
 import xml.etree.ElementTree as ET
 
-from .downloader import (DEFAULT_UA, SOCKET_TIMEOUT, CancelledError,
+from .downloader import (DEFAULT_UA, SOCKET_TIMEOUT, CancelledError, FragmentSlots,
                         unique_filename, DownloadTask, http_open,
                         UrlExpiredError, is_expiry_error, run_refresh_hook)
 
@@ -52,6 +52,7 @@ class DashDownloader:
         self.output_dir = output_dir
         self.filename = filename or ""
         self.max_workers = max(1, int(max_workers))
+        self._fragment_slots = FragmentSlots(self.max_workers)
         self.proxy = (proxy or "").strip() or None
         self.extra_headers = dict(extra_headers or {})
         self._refresh_hook = refresh
@@ -74,6 +75,13 @@ class DashDownloader:
         self._track_tasks = {}
 
     # -------------------- 对外接口 --------------------
+
+    def set_thread_limit(self, limit):
+        with self._lock:
+            self.max_workers = max(1, int(limit))
+            self._fragment_slots.set_limit(self.max_workers)
+            for task in self._track_tasks.values():
+                task.set_thread_limit(self.max_workers)
 
     def start(self):
         os.makedirs(self.output_dir, exist_ok=True)
@@ -374,6 +382,7 @@ class DashDownloader:
             extra_headers=self.extra_headers or None,
         )
         with self._lock:
+            task.set_thread_limit(self.max_workers)
             self._track_tasks[kind] = task
         task.start()
         while task.state not in ("done", "error", "cancelled", "expired"):
@@ -455,11 +464,9 @@ class DashDownloader:
                        or (isinstance(data_list[i], tuple) and data_list[i][0] == "ERR")]
             if not pending:
                 break
-            sem = threading.BoundedSemaphore(self.max_workers)
-
             def work(i):
                 try:
-                    sem.acquire()
+                    self._fragment_slots.acquire()
                     self._check_cancel()
                     u = init_url if i == 0 else seg_urls[i - 1]
                     data = self._fetch_binary(u)
@@ -473,7 +480,7 @@ class DashDownloader:
                 except Exception as e:
                     data_list[i] = ("ERR", str(e))
                 finally:
-                    sem.release()
+                    self._fragment_slots.release()
 
             ws = [threading.Thread(target=work, args=(i,), daemon=True)
                   for i in pending]

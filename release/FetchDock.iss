@@ -9,6 +9,7 @@ AppVersion={#AppVersion}
 AppPublisher=shanhaiguanwu
 AppPublisherURL=https://github.com/shanhaiguanwu/FetchDock
 DefaultDirName=D:\Program Files\FetchDock
+DisableDirPage=no
 DefaultGroupName=FetchDock
 PrivilegesRequired=lowest
 CreateUninstallRegKey=ShouldRegisterInstall

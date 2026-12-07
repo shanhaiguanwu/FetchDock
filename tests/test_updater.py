@@ -192,6 +192,8 @@ class UpdateTests(unittest.TestCase):
         app._update_events = queue.Queue()
         app._update_lock = threading.Lock()
         app._bridge_queue = queue.Queue()
+        app._bridge_folder_items = {}
+        app._removed_http_tasks = []
         app._applying_update = False
         app._pending_update = (updater.select_release([release()]), Path("fixture.exe"))
         app.tasks = [SimpleNamespace(state="running")]
@@ -203,6 +205,9 @@ class UpdateTests(unittest.TestCase):
         app._bridge_queue.put({"url": "https://example.test/a"})
         self.assertFalse(app._process_updates())
         app._bridge_queue.get_nowait()
+        app._bridge_folder_items["request"] = [{"url": "https://example.test/a"}]
+        self.assertFalse(app._process_updates())
+        app._bridge_folder_items.clear()
         with patch("fetchdock.gui.updater.launch_installer") as start:
             self.assertTrue(app._process_updates())
             start.assert_called_once()

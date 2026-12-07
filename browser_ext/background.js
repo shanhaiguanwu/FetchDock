@@ -45,11 +45,23 @@ const transport = browserOnly ? null : self.TDMClient.create(requestBridge, asyn
   });
 });
 async function findBridgePort() { return transport.find(); }
+async function directoryRequest(choice) {
+  if (choice === "default") return "";
+  if (choice !== "ask") {
+    const settings = await chrome.storage.sync.get({ tdm_save_location: "default" });
+    if (settings.tdm_save_location !== "ask") return "";
+  }
+  return crypto.randomUUID().replace(/-/g, "");
+}
+async function pushToDesktop(items, options) {
+  const directory_request = await directoryRequest(options.saveLocation);
+  return transport.push(items, { ...options, directory_request });
+}
 if (!browserOnly) {
-  self.TDMCloud.attach(chrome, S, transport);
+  self.TDMCloud.attach(chrome, S, { ensure: transport.ensure, push: pushToDesktop });
   self.TDMAutoUpdate.attach(chrome, async () => {
     const port = await findBridgePort();
-    return port ? requestBridge("http://127.0.0.1:" + port + "/ping", { timeout: 1000 }) : null;
+    return port ? transport.getStatus() : null;
   }, () => activeBridgeRequests > 0 || activeCaptures > 0);
 }
 
@@ -112,16 +124,17 @@ function onCaptureFilename(item, suggest) {
   activeCaptures++;
   (async () => {
     try {
-      const port = await transport.ensure();
+      const [port, directory_request] = await Promise.all([transport.ensure(), directoryRequest()]);
       const base = "http://127.0.0.1:" + port;
-      const status = await requestBridge(base + "/ping", { timeout: 1000 });
-      if (status.download_capture !== true) return;
+      const status = transport.getStatus();
+      if (status?.download_capture !== true || (directory_request && status.choose_directory !== true)) return;
       const [current] = await chrome.downloads.search({ id: item.id });
       if (!current || current.state !== "in_progress" || current.paused || current.danger !== "safe" ||
           Date.now() + 7000 > deadline || !captureEvents) return;
       const result = await requestBridge(base + "/add", {
         method: "POST", timeout: 7000, body: JSON.stringify({
           source: "browser-auto-capture", expected_size: response.size, expected_mime: response.type,
+          ...(directory_request ? { directory_request } : {}),
           items: [{ url: item.url, filename: name, kind: "http" }],
         }),
       });
@@ -129,7 +142,7 @@ function onCaptureFilename(item, suggest) {
         const [latest] = await chrome.downloads.search({ id: item.id });
         if (!latest || latest.state !== "in_progress" || latest.danger !== "safe") return;
         await chrome.downloads.cancel(item.id);
-        notify("FetchDock 已接管：" + name);
+        notify(directory_request ? "请在 FetchDock 选择下载目录：" + name : "FetchDock 已接管：" + name);
       }
     } catch (_) {
       // A failed or uncertain handoff leaves the browser's download running.
@@ -242,8 +255,9 @@ async function sendItems(items, referer, opts) {
   }
   if (!clean.length) return { ok: false, error: "没有有效的下载地址", results: [] };
   try {
-    const data = await transport.push(clean, {
-      skip_check: !(opts.check !== false && await getPrecheck())
+    const skip_check = !(opts.check !== false && await getPrecheck());
+    const data = await pushToDesktop(clean, {
+      skip_check, defer_precheck: !skip_check, saveLocation: opts.saveLocation
     });
     reportResults(data);
     return data;
@@ -277,7 +291,9 @@ function reportResults(data) {
   const okList = results.filter((r) => r.ok);
   const badList = results.filter((r) => !r.ok);
   const parts = [];
-  if (okList.length === 1) {
+  if (data.awaiting_directory) {
+    parts.push("请在 FetchDock 选择下载目录");
+  } else if (okList.length === 1) {
     const r = okList[0];
     parts.push("已提交：" + S.filenameFromUrl(r.url) +
       (r.size ? "（" + S.formatSize(r.size) + "）" : ""));
@@ -321,6 +337,10 @@ function setupMenus() {
       title: "下载选中文本中的链接", contexts: ["selection"],
     });
     if (!browserOnly) {
+      chrome.contextMenus.create({
+        id: "tdm-dl-link-choose", parentId: "tdm-root",
+        title: "下载此链接并选择目录…", contexts: ["link"],
+      });
       const cloudScript = chrome.runtime.getManifest().content_scripts.find(
         (script) => script.js.includes("cloud-content.js")
       );
@@ -367,11 +387,14 @@ async function handleMenuClick(info, tab) {
       return;
     }
     case "tdm-dl-link":
+    case "tdm-dl-link-choose":
       if (!info.linkUrl) {
         notify("没有识别到链接地址", true);
         return;
       }
-      return sendItems([{ url: info.linkUrl }], pageUrl, { check: true });
+      return sendItems([{ url: info.linkUrl }], pageUrl, {
+        check: true, saveLocation: info.menuItemId === "tdm-dl-link-choose" ? "ask" : ""
+      });
     case "tdm-dl-image":
       if (!info.srcUrl || !/^https?:/i.test(info.srcUrl)) {
         notify("这张图片没有可直接下载的地址", true);
@@ -654,7 +677,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.type === "sendToDownloader") {
     (async () => {
       const data = await sendItems(msg.items || [], msg.referer || "",
-        { check: !!msg.check });
+        { check: !!msg.check, saveLocation: isOwnPage ? msg.saveLocation : "" });
       sendResponse(data || { ok: false, error: "send failed", results: [] });
     })();
     return true;

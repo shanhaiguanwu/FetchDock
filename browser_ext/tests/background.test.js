@@ -5,7 +5,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 
 function loadBackground(missingHost = false, scanReply = { ok: true, resources: [] }, captureReply = null,
-  permissionGranted = captureReply !== null, browserOnly = false) {
+  permissionGranted = captureReply !== null, browserOnly = false, saveLocation = "default", directorySupport = true) {
   let ready = false, launches = 0, onMessage, onFilename, beforeRequest, headersReceived;
   let permissionAdded, permissionRemoved;
   const posts = [];
@@ -40,7 +40,7 @@ function loadBackground(missingHost = false, scanReply = { ok: true, resources: 
         delete chrome.runtime.lastError;
       }
     },
-    storage: { sync: { async get(defaults) { return defaults; } },
+    storage: { sync: { async get(defaults) { return { ...defaults, tdm_save_location: saveLocation }; } },
       session: { async get() { return {}; }, async set() {} } },
     cookies: { async getAll() { return [{ name: "session", value: "fake" }]; } },
     notifications: { create(...args) { notifications.push(args.at(-1)); } },
@@ -63,6 +63,7 @@ function loadBackground(missingHost = false, scanReply = { ok: true, resources: 
     } }
   };
   const sandbox = { chrome, importScripts(...names) { scripts.push(...names); }, URL, TextEncoder, AbortController, setTimeout, clearTimeout,
+    crypto: require("node:crypto"),
     TDMShared: require("../shared"), TDMClient: require("../tdm-client"),
     TDMCloud: { attach() {} }, // This suite isolates the existing downloader transport.
     TDMAutoUpdate: { attach() {} },
@@ -70,7 +71,7 @@ function loadBackground(missingHost = false, scanReply = { ok: true, resources: 
       if (url.endsWith("/ping")) {
         if (!ready) throw new Error("offline");
         return { ok: true, json: async () => ({
-          ok: true, app: "tdm", bridge: "1.0", download_capture: captureReply !== null
+          ok: true, app: "tdm", bridge: "1.0", download_capture: captureReply !== null, choose_directory: directorySupport
         }) };
       }
       const body = JSON.parse(options.body);
@@ -116,6 +117,36 @@ function loadBackground(missingHost = false, scanReply = { ok: true, resources: 
     request: (msg, sender = { id: "test", url: chrome.runtime.getURL("resources.html") }) =>
       new Promise(resolve => { if (!onMessage(msg, sender, resolve)) resolve(); }) };
 }
+
+test("destination preference shares a directory request across batches and can be overridden from the link menu", async () => {
+  const ask = loadBackground(false, undefined, null, false, false, "ask");
+  const tasks = Array.from({ length: 51 }, (_, i) => ({ url: "https://example.test/" + i + ".zip" }));
+  assert.equal((await ask.sendItems(tasks)).awaiting_directory, true);
+  assert.match(ask.posts[0].directory_request, /^[a-f0-9]{32}$/);
+  assert.equal(ask.posts[1].directory_request, ask.posts[0].directory_request);
+  assert.equal((await ask.request({ type: "sendToDownloader", items: tasks.slice(0, 1), saveLocation: "default" })).ok, true);
+  assert.equal(ask.posts[2].directory_request, undefined);
+
+  const defaults = loadBackground();
+  const linkUrl = "https://example.test/one.zip";
+  await defaults.handleMenuClick({ menuItemId: "tdm-dl-link", linkUrl });
+  assert.equal(defaults.posts[0].directory_request, undefined);
+  assert.equal(defaults.posts[0].defer_precheck, true);
+  await defaults.handleMenuClick({ menuItemId: "tdm-dl-link-choose", linkUrl });
+  assert.match(defaults.posts[1].directory_request, /^[a-f0-9]{32}$/);
+
+  const oldDesktop = loadBackground(false, undefined, null, false, false, "ask", false);
+  assert.equal((await oldDesktop.sendItems(tasks)).ok, false);
+  assert.equal(oldDesktop.posts.length, 0);
+});
+
+test("auto capture asks the desktop to choose the directory before accepting the handoff", async () => {
+  const result = { ok: true, added: 1, results: [{ ok: true }] };
+  const background = loadBackground(false, undefined, result, true, false, "ask");
+  await background.capture();
+  assert.match(background.posts[0].directory_request, /^[a-f0-9]{32}$/);
+  assert.deepEqual(background.canceled, [14]);
+});
 
 test("browser-only menus and batches use Edge downloads without initializing the native transport", async () => {
   const bg = loadBackground(true, undefined, null, true, true);

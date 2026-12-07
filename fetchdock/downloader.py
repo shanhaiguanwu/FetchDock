@@ -223,6 +223,34 @@ class CancelledError(Exception):
     """用户取消下载。"""
 
 
+class _WorkerRetired(Exception):
+    """线程上限降低，剩余区间交回调度。"""
+
+
+class FragmentSlots:
+    """HLS/DASH 在分片边界应用线程上限。"""
+
+    def __init__(self, limit):
+        self._condition = threading.Condition()
+        self._limit = limit
+        self._active = 0
+
+    def set_limit(self, limit):
+        with self._condition:
+            self._limit = limit
+            self._condition.notify_all()
+
+    def acquire(self):
+        with self._condition:
+            self._condition.wait_for(lambda: self._active < self._limit)
+            self._active += 1
+
+    def release(self):
+        with self._condition:
+            self._active -= 1
+            self._condition.notify()
+
+
 class RangeNotSupportedError(Exception):
     """服务器忽略 Range 请求（返回 200 整包）。"""
 
@@ -357,6 +385,7 @@ class DownloadTask:
         self._pending_url = None
         self.output_dir = output_dir
         self.threads = max(MIN_THREADS, min(int(threads), MAX_THREADS))
+        self._thread_limit_override = None
         self.max_rate = float(max_rate or 0) * 1024.0   # KB/s -> B/s
         self.context = context
         self.proxy = (proxy or "").strip() or None
@@ -398,11 +427,23 @@ class DownloadTask:
         self._degraded = False          # 是否已降级为单线程整包
         self._etag = None               # 探测得到的 ETag（用于校验续链后的新地址）
         self._content_type = None       # 探测得到的 Content-Type（用于识别错误网页）
+        self.reject_webpage = False
         self._refresh_rounds = 0        # 本次任务已自动续链的轮数
         self._refresh_strikes = 0       # 连续无下载进展的续链次数
         self._refresh_last_bytes = None # 上次续链时的已下载字节数
 
     # -------------------- 对外控制接口 --------------------
+
+    @property
+    def thread_limit(self):
+        return self._thread_limit_override or self.threads
+
+    def set_thread_limit(self, limit):
+        self._thread_limit_override = max(MIN_THREADS, min(int(limit), MAX_THREADS))
+
+    def has_live_worker(self):
+        worker = self._worker
+        return worker is not None and worker.is_alive()
 
     def start(self):
         """启动下载（异步，立即返回）。"""
@@ -546,7 +587,7 @@ class DownloadTask:
             "url": self.url,
             "filename": self.filename,
             "total": self.total,
-            "threads": self.threads,
+            "threads": self.thread_limit if self._use_range else 1,
             "use_range": self._use_range,
             "degraded": self._degraded,
             "etag": getattr(self, "_etag", None),
@@ -598,7 +639,7 @@ class DownloadTask:
             self._restore_segment_layout(meta["segments"])
         elif self._use_range and type(self.total) is int and self.total > 0:
             # 旧元数据可能没有布局：按记录的线程数重建默认布局，进度表才能对上区间
-            self._segments = self._default_layout()
+            self._segments = self._default_layout(self.threads)
         else:
             self._segments = [(0, None, None)]
         # 旧版进度可能先于数据缓冲写入。保留区间和身份，但重新下载无法验证的字节。
@@ -615,8 +656,9 @@ class DownloadTask:
             self.source_url = (hf_source_url(source or meta.get("url")) or
                                (source if valid_download_url(source) else None))
 
-    def _default_layout(self):
-        chunk = (self.total + self.threads - 1) // self.threads
+    def _default_layout(self, threads=None):
+        threads = self.thread_limit if threads is None else threads
+        chunk = (self.total + threads - 1) // threads
         return [(idx, start, min(start + chunk, self.total) - 1)
                 for idx, start in enumerate(range(0, self.total, chunk))]
 
@@ -777,9 +819,16 @@ class DownloadTask:
                             continue
                         return
                     raise
+            if self._cancel_evt.is_set():
+                raise CancelledError()
             if hf_source_url(self.source_url) and "html" in ctype.lower():
                 self._set_expired("HF 返回了网页而不是文件，请检查来源地址和登录权限；已有分片已保留")
                 return
+            pure_url = self.url.split("?", 1)[0].split("#", 1)[0].lower()
+            mime = ctype.split(";", 1)[0].strip().lower()
+            if (self.reject_webpage and mime in ("text/html", "application/xhtml+xml") and
+                    not pure_url.endswith((".html", ".htm", ".xhtml", ".shtml"))):
+                raise IOError("链接返回了网页。若要保存网页，请关闭扩展的「安全检查」后重新提交。")
             if not self.filename:
                 self.filename = filename
             self.final_path = os.path.join(self.output_dir, self.filename)
@@ -929,7 +978,7 @@ class DownloadTask:
         return migrated
 
     def _run_segments(self):
-        """启动全部分片线程并等待结束。返回 'ok' / 'degrade' / 'error'。"""
+        """按当前上限调度分片。返回 'ok' / 'degrade' / 'error' / 'expired'。"""
         # 旧版分片已在 _plan 阶段迁移；这里只按进度表续传
         self._resume_bytes = 0
         for idx, _s, _e in self._segments:
@@ -942,18 +991,39 @@ class DownloadTask:
         self._last_time = time.time()
         self._last_bytes = 0
 
-        threads = []
         pending = deque(self._segments)
-        results = [None] * min(len(pending), self.threads)
-        for i in range(len(results)):
-            t = threading.Thread(
-                target=self._segment_worker, args=(i, pending, results),
-                daemon=True, name="seg-%d" % i)
-            threads.append(t)
-            t.start()
-        for t in threads:
-            t.join()
-        self._persist_progress(force=True)   # 线程已退出：无论成败都把最终进度落盘
+        results = []
+        active = set()
+        finished = threading.Event()
+        while True:
+            with self._lock:
+                if not results and not self._cancel_evt.is_set() and self._pause_evt.is_set():
+                    limit = self.thread_limit if self._use_range else 1
+                    for slot in range(limit):
+                        if len(active) >= limit:
+                            break
+                        if slot in active:
+                            continue
+                        segment = pending.popleft() if pending else self._split_active_segment()
+                        if segment is None:
+                            break
+                        idx, _start, end = segment
+                        self._active_ends[idx] = end
+                        worker = threading.Thread(target=self._segment_worker,
+                                                  args=(slot, segment, pending, results, active, finished),
+                                                  daemon=True, name="seg-%d" % slot)
+                        try:
+                            worker.start()
+                        except RuntimeError as exc:
+                            self._active_ends.pop(idx)
+                            results.append(exc)
+                            break
+                        active.add(slot)
+                if not active and (not pending or results or self._cancel_evt.is_set()):
+                    break
+            finished.wait(0.1)
+            finished.clear()
+        self._persist_progress(force=True)   # 所有写入已结束，保存最终进度
 
         if self._cancel_evt.is_set():
             raise CancelledError()
@@ -963,8 +1033,6 @@ class DownloadTask:
         for r in results:
             if r == "degrade":
                 return "degrade"
-            if r is None:
-                continue
             if is_expiry_error(r):
                 if expired is None:
                     expired = r
@@ -1107,35 +1175,31 @@ class DownloadTask:
         self._segment_downloaded[child[0]] = 0
         return child
 
-    def _segment_worker(self, i, pending, results):
-        """先下载待处理分片，空闲时接手仍在下载的分片尾段。"""
-        while True:
-            self._pause_evt.wait()
+    def _segment_worker(self, slot, segment, pending, results, active, finished):
+        idx, start, end = segment
+        problem = None
+        retired = False
+        try:
+            self._download_segment(idx, start, end, slot)
+        except _WorkerRetired:
+            retired = True
+        except CancelledError:
+            pass
+        except RangeNotSupportedError:
+            problem = "degrade"
+        except Exception as exc:
+            problem = exc
+        finally:
             with self._lock:
-                if self._cancel_evt.is_set() or any(result is not None for result in results):
-                    return
-                segment = pending.popleft() if pending else self._split_active_segment()
-                if segment is None:
-                    return
-                idx, start, end = segment
-                self._active_ends[idx] = end
-            problem = None
-            try:
-                self._download_segment(idx, start, end)
-            except CancelledError:
-                return
-            except RangeNotSupportedError:
-                problem = "degrade"
-            except Exception as exc:
-                problem = exc
-            finally:
-                with self._lock:
-                    self._active_ends.pop(idx, None)
-                    results[i] = problem
-            if problem is not None:
-                return
+                end = self._active_ends.pop(idx)
+                if retired:
+                    pending.appendleft((idx, start, end))
+                if problem is not None:
+                    results.append(problem)
+                active.remove(slot)
+                finished.set()
 
-    def _download_segment(self, idx, start, end):
+    def _download_segment(self, idx, start, end, slot):
         """下载区间 [start, end]（end 为 None 时到文件末尾），按偏移写入数据文件。"""
         expected = None if end is None else (end - start + 1)
         done = self._segment_downloaded.get(idx, 0)
@@ -1146,6 +1210,8 @@ class DownloadTask:
             if self._cancel_evt.is_set():
                 raise CancelledError()
             self._pause_evt.wait()
+            if slot >= self.thread_limit:
+                raise _WorkerRetired()
             with self._lock:
                 if self._cancel_evt.is_set():
                     raise CancelledError()
@@ -1155,11 +1221,11 @@ class DownloadTask:
                 if done >= expected:
                     return
             try:
-                done = self._download_one_attempt(idx, start, end, done, expected)
+                done = self._download_one_attempt(idx, start, end, done, expected, slot)
                 return
             except CancelledError:
                 raise
-            except (RangeNotSupportedError, UrlExpiredError):
+            except (RangeNotSupportedError, UrlExpiredError, _WorkerRetired):
                 raise
             except Exception as e:
                 # 尝试失败时以进度表为准：_download_one_attempt 每写一块都会更新它，
@@ -1212,7 +1278,7 @@ class DownloadTask:
             f.truncate(truncate_to)
         return f
 
-    def _download_one_attempt(self, idx, start, end, done, expected):
+    def _download_one_attempt(self, idx, start, end, done, expected, slot=0):
         """执行一次区间下载尝试；返回实际写入的字节数（异常时也反映已写入进度）。"""
         headers = {"User-Agent": DEFAULT_UA, "Accept": "*/*"}
         if self._use_range and start is not None:
@@ -1270,6 +1336,8 @@ class DownloadTask:
                     if self._cancel_evt.is_set():
                         raise CancelledError()
                     self._pause_evt.wait()
+                    if slot >= self.thread_limit:
+                        raise _WorkerRetired()
                     chunk = resp.read(CHUNK_SIZE)
                     if not chunk:
                         break
@@ -1392,7 +1460,7 @@ class DownloadTask:
             "progress": progress,
             "speed": speed,
             "eta": eta,
-            "threads": self.threads,
+            "threads": self.thread_limit if self._use_range else 1,
             "error": self.error,
             "final_path": self.final_path,
         }

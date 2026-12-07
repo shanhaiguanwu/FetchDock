@@ -22,6 +22,41 @@ from fetchdock.transfer import normalize_item, redact_log
 
 
 class TransferTests(unittest.TestCase):
+    def test_new_item_waits_for_queue_order_or_active_drag(self):
+        app = object.__new__(DownloaderApp)
+        app.max_concurrent = 2
+        app._removed_http_tasks = []
+        new_task = DownloadTask("https://example.test/new.bin", ".")
+        waiting = DownloadTask("https://example.test/waiting.bin", ".")
+        waiting.state = "queued"
+        app.tasks = [waiting]
+        app._queue_drag_point = None
+        self.assertTrue(app._should_queue_task(new_task))
+        app.tasks.clear()
+        self.assertFalse(app._should_queue_task(new_task))
+        app._queue_drag_point = (10, 20)
+        self.assertTrue(app._should_queue_task(new_task))
+
+    def test_queued_retry_waits_for_removed_http_worker(self):
+        app = object.__new__(DownloaderApp)
+        app.max_concurrent = 1
+        app._queue_drag_point = None
+        removed = DownloadTask("https://example.test/retry.bin", ".")
+        retry = DownloadTask(removed.url, ".")
+        retry.state = "queued"
+        app.tasks = [retry]
+        app._removed_http_tasks = [removed]
+
+        with patch.object(removed, "has_live_worker", return_value=True) as is_alive, \
+                patch.object(retry, "start") as start:
+            app._try_start_queued()
+            start.assert_not_called()
+            self.assertEqual(retry.state, "queued")
+            is_alive.return_value = False
+            app._try_start_queued()
+            start.assert_called_once_with()
+            self.assertEqual(app._removed_http_tasks, [])
+
     def test_frozen_launcher_uses_sibling_gui(self):
         with tempfile.TemporaryDirectory() as directory, \
                 patch.object(native_host, "ROOT", Path(directory)), \
@@ -94,6 +129,24 @@ class TransferTests(unittest.TestCase):
         self.assertEqual(queued["extra_headers"]["Cookie"], "session=fake")
         result = app._bridge_on_add({"items": [payload["items"][0]] * 51})
         self.assertFalse(result["ok"])
+        self.assertTrue(app._bridge_queue.empty())
+
+    def test_manual_extension_submit_defers_http_probe_and_requests_only_a_local_picker(self):
+        app = object.__new__(DownloaderApp)
+        app._bridge_queue = queue.Queue()
+        app._update_lock = threading.Lock()
+        app._applying_update = False
+        folder_request = "f" * 32
+        payload = {"defer_precheck": True, "directory_request": folder_request, "items": [
+            {"url": "https://example.test/file", "output_dir": "D:/unsolicited"}]}
+        with patch.object(app, "_bridge_precheck") as precheck:
+            self.assertEqual(app._bridge_on_add(payload)["added"], 1)
+            precheck.assert_not_called()
+        item = app._bridge_queue.get_nowait()
+        self.assertTrue(item["reject_webpage"])
+        self.assertEqual(item["directory_request"], folder_request)
+        self.assertNotIn("output_dir", item)
+        self.assertFalse(app._bridge_on_add(dict(payload, directory_request="D:/unsolicited"))["ok"])
         self.assertTrue(app._bridge_queue.empty())
 
     def test_auto_capture_waits_for_desktop_and_discards_browser_credentials(self):

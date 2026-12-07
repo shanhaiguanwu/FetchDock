@@ -79,8 +79,9 @@ class BridgeControlTests(unittest.TestCase):
             self.assertNotIn(key, body["tasks"][0])
 
     def test_tasks_is_read_only_and_rejects_post(self):
-        status, body = request(self.port, "POST", "/tasks", body={"x": 1})
+        status, body = request(self.port, "POST", "/tasks")
         self.assertEqual(status, 404)
+        self.assertEqual(body["error"], "not found")
 
     def test_action_requires_valid_id_and_known_action(self):
         for bad_id in ("", "ABC", "../x", "abc", "a" * 40, 123, None):

@@ -16,6 +16,7 @@ tkinter 中文图形界面（黑白下载工作台）
 import json
 import os
 import queue
+import re
 import subprocess
 import time
 import threading
@@ -58,10 +59,18 @@ STATE_CN = {
 }
 # 状态不用第二种颜色，只用象牙标记的形状。失败的虚线下划线无法只画在表格的一格里。
 _STATE_MARK = {"probing": "● ", "running": "● ", "merging": "● ", "done": "■ ", "expired": "○ "}
+_CANCELLABLE_STATES = ("queued", "running", "paused", "probing", "error", "expired")
 
 
 def state_label(state):
     return _STATE_MARK.get(state, "") + STATE_CN.get(state, state)
+
+
+def _download_limit(value, fallback, upper):
+    try:
+        return max(1, min(upper, int(value)))
+    except (TypeError, ValueError, OverflowError):
+        return fallback
 
 
 # 界面设置与未完成任务持久化：%APPDATA%/tdm_downloader/
@@ -230,6 +239,7 @@ class DownloaderApp(tk.Tk):
 
         self.log_queue = queue.Queue()
         self.tasks = []            # 所有任务对象（含已完成的）
+        self._removed_http_tasks = []
         self.task_rows = {}        # id(task) -> treeview item id
         self._row_values = {}     # 只重绘实际变化的任务行
         self._detail_snapshot = None
@@ -241,6 +251,8 @@ class DownloaderApp(tk.Tk):
         self._last_task_save = 0.0
         self.bridge = None           # 浏览器桥接服务（可选）
         self._bridge_queue = queue.Queue()  # 扩展投递的任务（HTTP 线程 → 主线程）
+        self._bridge_folder_items = {}
+        self._bridge_folder_choices = {}
         self._bridge_action_queue = queue.Queue()  # 扩展发起的任务操作（HTTP 线程 → 主线程）
         self._bridge_proxy_cache = ""
         self._bridge_status_cache = {}
@@ -259,12 +271,12 @@ class DownloaderApp(tk.Tk):
         if os.environ.get("TDM_BROWSER_START") == "1":
             self._cfg["browser_bridge"] = True
             self._cfg["bridge_port"] = 16788
-        try:
-            self.max_concurrent = max(1, min(16, int(self._cfg.get("max_tasks", 3))))
-        except (TypeError, ValueError):
-            self.max_concurrent = 3
+        self.threads_per_task = _download_limit(self._cfg.get("threads"), 8, 64)
+        self.max_concurrent = _download_limit(self._cfg.get("max_tasks"), 3, 16)
         self._build_ui()
         self._restore_tasks()
+        self.threads_var.trace_add("write", self._on_download_limits_change)
+        self.max_tasks_var.trace_add("write", self._on_download_limits_change)
         self.after(200, self._tick)
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         self._apply_tls_backend()      # 恢复上次的 TLS 指纹开关（依赖缺失时自动关回）
@@ -344,18 +356,25 @@ class DownloaderApp(tk.Tk):
         path_host.pack(side="left", fill="x", expand=True)
         self.dir_entry = ttk.Entry(path_host, textvariable=self.dir_var, style="Path.TEntry")
         self.dir_entry.pack(fill="x")
-        self._dir_icon = ttk.Label(path_host, cursor="hand2")
-        self._dir_icon.place(relx=1, x=-8, rely=0.5, anchor="e")
-        self._dir_icon.bind("<Button-1>", lambda e: self._choose_dir())
-        self._tip_bind(self._dir_icon, "选择保存目录")
+        chooser = ttk.Frame(path_host)
+        chooser.place(relx=1, x=-4, y=3, relheight=1, height=-6, anchor="ne")
+        ttk.Separator(chooser, orient="vertical").pack(side="left", fill="y", pady=3)
+        self._dir_button = ttk.Button(chooser, text="选择保存目录", style="Browse.TButton",
+                                      cursor="hand2", command=self._choose_dir)
+        self._dir_button.pack(side="left", fill="y", padx=(3, 0))
+        self._tip_bind(self._dir_button)
         self._open_dir_button = ttk.Button(self._path_row, text="打开目录", command=self._open_dir)
         self._open_dir_button.pack(side="left", padx=(8, 0))
         self._rate_group = ttk.Frame(card)
         self._rate_group.pack(in_=self._path_row, side="left", padx=(8, 0))
         ttk.Label(self._rate_group, text="每项线程").pack(side="left")
-        self.threads_var = tk.IntVar(value=self._cfg.get("threads", 8))
-        ttk.Spinbox(self._rate_group, from_=1, to=64, textvariable=self.threads_var,
-                    width=4).pack(side="left", padx=(8, 12))
+        self.threads_var = tk.IntVar(value=self.threads_per_task)
+        threads = ttk.Spinbox(self._rate_group, from_=1, to=64, textvariable=self.threads_var,
+                              width=4, command=self._on_download_limits_change)
+        threads.pack(side="left", padx=(8, 12))
+        threads.bind("<FocusOut>", self._commit_download_limits)
+        threads.bind("<Return>", self._commit_download_limits)
+        self._tip_bind(threads, "分段下载实时调整；使用 yt-dlp 的任务在下次启动或继续时应用")
         ttk.Label(self._rate_group, text="限速 KB/s").pack(side="left")
         self.rate_var = tk.StringVar(value=str(self._cfg.get("rate", 0)))
         ttk.Entry(self._rate_group, textvariable=self.rate_var, width=6).pack(side="left", padx=(8, 0))
@@ -415,13 +434,13 @@ class DownloaderApp(tk.Tk):
         ttk.Label(header, text="下载队列", style="Section.TLabel").pack(side="left")
         self.queue_var = tk.StringVar(value="0 个任务 / 0 项进行中")
         ttk.Label(header, textvariable=self.queue_var, style="Small.TLabel").pack(side="left", padx=(12, 0))
-        ttk.Label(header, text="超出并行上限的任务会自动排队。").pack(side="right")
+        ttk.Label(header, text="拖动任务可调整启动顺序。").pack(side="right")
         self.max_tasks_var = tk.IntVar(value=self.max_concurrent)
-        max_tasks = ttk.Spinbox(header, from_=1, to=16, textvariable=self.max_tasks_var,
-                               width=4, command=self._on_max_tasks_change)
-        max_tasks.pack(side="right", padx=(0, 8))
-        max_tasks.bind("<FocusOut>", lambda e: self._on_max_tasks_change())
-        max_tasks.bind("<Return>", lambda e: self._on_max_tasks_change())
+        self._max_tasks_spinbox = ttk.Spinbox(header, from_=1, to=16, textvariable=self.max_tasks_var,
+                                             width=4, command=self._on_download_limits_change)
+        self._max_tasks_spinbox.pack(side="right", padx=(0, 8))
+        self._max_tasks_spinbox.bind("<FocusOut>", self._commit_download_limits)
+        self._max_tasks_spinbox.bind("<Return>", self._commit_download_limits)
         ttk.Label(header, text="同时下载").pack(side="right", padx=(0, 8))
 
         mid = ttk.Frame(card)
@@ -435,9 +454,9 @@ class DownloaderApp(tk.Tk):
         self.tree.heading("size", text="大小")
         self.tree.heading("speed", text="速度")
         self.tree.heading("progress", text="进度")
-        self.tree.heading("actions", text="操作")
+        self.tree.heading("actions", text="操作", anchor="w")
         self.tree.column("name", width=270, minwidth=130, anchor="w")
-        for col, width in (("state", 88), ("size", 100), ("speed", 105), ("progress", 80), ("actions", 168)):
+        for col, width in (("state", 88), ("size", 100), ("speed", 105), ("progress", 80), ("actions", 216)):
             self.tree.column(col, width=width, minwidth=width, stretch=False, anchor="center")
         vsb = Scrollbar(mid, orient="vertical", command=self.tree.yview)
         hsb = Scrollbar(mid, orient="horizontal", command=self.tree.xview)
@@ -445,12 +464,23 @@ class DownloaderApp(tk.Tk):
         self.tree.grid(row=0, column=0, sticky="nsew")
         vsb.grid(row=0, column=1, sticky="ns")
         hsb.grid(row=1, column=0, sticky="ew")
+        self._queue_drag_origin = None
+        self._queue_drag_point = None
+        self._queue_drag_timer = None
+        self._queue_drop_line = tk.Frame(self.tree, bg=self._fg, bd=0, highlightthickness=0)
         self.tree.bind("<<TreeviewSelect>>", self._on_select)
+        self.tree.bind("<ButtonPress-1>", self._on_queue_drag_start)
+        self.tree.bind("<B1-Motion>", self._on_queue_drag_motion)
+        self.tree.bind("<ButtonRelease-1>", self._on_queue_drag_release)
+        self.tree.bind("<Escape>", self._cancel_queue_drag)
+        self.tree.bind("<Control-Up>", lambda _event: self._nudge_queue_row(-1))
+        self.tree.bind("<Control-Down>", lambda _event: self._nudge_queue_row(1))
         self.tree.bind("<Motion>", self._on_tree_motion)
         self.tree.bind("<Leave>", self._on_tree_leave)
         self.tree.bind("<Configure>", lambda _event: self._place_row_actions())
         self.tree.bind("<FocusIn>", self._sync_row_actions)
         self.tree.bind("<FocusOut>", self._sync_row_actions)
+        self.tree.bind("<FocusOut>", self._cancel_queue_drag, add="+")
         self.tree.tag_configure("current", font=("Microsoft YaHei UI", 10, "bold"))
         self._select_line = tk.Frame(self.tree, height=1, bg=self._fg, bd=0, highlightthickness=0)
         self.empty_panel = ttk.Frame(mid)
@@ -460,19 +490,22 @@ class DownloaderApp(tk.Tk):
                   style="Small.TLabel").pack()
         self.empty_panel.place(relx=0.5, rely=0.5, anchor="center")
         self._row_actions = tk.Frame(self.tree, bg=self._bg, highlightthickness=0, bd=0)
-        self.pause_button = self._row_button("pause", "暂停此任务", self._pause)
-        self.resume_button = self._row_button("play", "继续此任务", self._resume)
-        self.cancel_button = self._row_button("cancel", "取消此任务", self._cancel)
-        self.replace_button = self._row_button("link", "更换下载地址", self._replace_url)
-        self.folder_button = self._row_button("folder", "打开文件位置", self._reveal_task_folder)
+        self.transfer_button = self._row_button("继续此任务")
+        self.transfer_button.configure(
+            command=lambda: self._invoke_row(self._toggle_download, self.transfer_button._action))
+        self.cancel_button = self._row_button("取消此任务", self._cancel)
+        self.replace_button = self._row_button("更换下载地址", self._replace_url)
+        self.remove_button = self._row_button("从队列删除", self._remove_task)
+        self.remove_button.pack_configure(padx=(8, 12))
+        self.folder_button = self._row_button("打开文件位置", self._reveal_task_folder)
         self.folder_button.pack_forget()
 
-    def _row_button(self, kind, tip, method):
-        button = ttk.Button(self._row_actions, style="Icon.TButton", takefocus=False,
-                            command=lambda m=method: self._invoke_row(m))
-        button.pack(side="left", padx=(0, 16))
-        button._glyph = kind
-        self._tip_bind(button, tip)
+    def _row_button(self, tip, method=None):
+        button = ttk.Button(self._row_actions, text=tip, style="Icon.TButton", takefocus=False)
+        if method is not None:
+            button.configure(command=lambda: self._invoke_row(method))
+        button.pack(side="left", padx=(0, 12))
+        self._tip_bind(button)
         return button
 
     def _build_log(self, content):
@@ -623,8 +656,8 @@ class DownloaderApp(tk.Tk):
     def _run_link(self, command):
         command()
 
-    def _tip_bind(self, widget, text):
-        widget.bind("<Enter>", lambda e, w=widget, tip=text: self._show_tip(w, tip))
+    def _tip_bind(self, widget, text=None):
+        widget.bind("<Enter>", lambda _event: self._show_tip(widget, text or widget.cget("text")))
         widget.bind("<Leave>", lambda e: self._hide_tip())
 
     def _theme_button_text(self):
@@ -710,7 +743,8 @@ class DownloaderApp(tk.Tk):
         if not self._pending_update or not self._update_lock.acquire(blocking=False):
             return False
         try:
-            if (not self._bridge_queue.empty() or any(task.state in
+            if (not self._bridge_queue.empty() or self._bridge_folder_items
+                    or any(task.has_live_worker() for task in self._removed_http_tasks) or any(task.state in
                     ("running", "probing", "merging", "queued") for task in self.tasks)):
                 self.update_status.set("新版已下载，等待任务完成后自动更新")
                 return False
@@ -950,7 +984,119 @@ class DownloaderApp(tk.Tk):
             scrollbar.set(*args)
             self._place_select_line()
             self._place_row_actions()
+            if self._queue_drag_point is not None:
+                self._place_queue_drop_line()
         return scrolled
+
+    def _on_queue_drag_start(self, event):
+        self._cancel_queue_drag()
+        if len(self.tasks) > 1 and self.tree.identify_region(event.x, event.y) == "cell":
+            column = self.tree.identify_column(event.x)
+            if self.tree.column(column, "id") != "actions":
+                self._queue_drag_origin = (self.tree.identify_row(event.y), event.y)
+
+    def _on_queue_drag_motion(self, event):
+        if self._queue_drag_origin is None:
+            return
+        starting = self._queue_drag_point is None
+        if starting and abs(event.y - self._queue_drag_origin[1]) < 5:
+            return
+        self._queue_drag_point = (event.x, event.y)
+        if starting:
+            self.tree.configure(cursor="fleur")
+            self._hover_item = None
+            self._sync_row_actions()
+        self._place_queue_drop_line()
+        if self._queue_drag_timer is None and self._queue_drag_scroll_direction():
+            self._queue_drag_timer = self.after(75, self._scroll_queue_during_drag)
+        return "break"
+
+    def _queue_drop_slot(self, x, y):
+        if not (0 <= x < self.tree.winfo_width() and 0 <= y < self.tree.winfo_height()):
+            return None
+        row = self.tree.identify_row(y)
+        if row and (box := self.tree.bbox(row)):
+            _left, top, _width, height = box
+            after = y >= top + height / 2
+            return self.tree.index(row) + int(after), top + (height if after else 0)
+        rows = self.tree.get_children()
+        if rows and (box := self.tree.bbox(rows[-1])) and y >= box[1] + box[3]:
+            return len(rows), box[1] + box[3]
+        return None
+
+    def _place_queue_drop_line(self):
+        slot = self._queue_drop_slot(*self._queue_drag_point)
+        if slot is None:
+            self._queue_drop_line.place_forget()
+            return
+        y = min(slot[1] - 1, self.tree.winfo_height() - 2)
+        self._queue_drop_line.place(x=1, y=y, relwidth=1, width=-2, height=2)
+        self._queue_drop_line.lift()
+
+    def _queue_drag_scroll_direction(self):
+        x, y = self._queue_drag_point
+        if not 0 <= x < self.tree.winfo_width():
+            return 0
+        start, end = self.tree.yview()
+        if end < 1 and y >= self.tree.winfo_height() - 24:
+            return 1
+        if start > 0:
+            rows = self.tree.get_children()
+            first_visible = self.tree.bbox(rows[round(start * len(rows))])
+            if first_visible and y < first_visible[1] + first_visible[3] / 2:
+                return -1
+        return 0
+
+    def _scroll_queue_during_drag(self):
+        self._queue_drag_timer = None
+        if self._queue_drag_point is not None and (direction := self._queue_drag_scroll_direction()):
+            self.tree.yview_scroll(direction, "units")
+            self._place_queue_drop_line()
+            self._queue_drag_timer = self.after(75, self._scroll_queue_during_drag)
+
+    def _cancel_queue_drag(self, _event=None):
+        self._queue_drag_origin = None
+        if self._queue_drag_point is not None:
+            self._queue_drag_point = None
+            if self._queue_drag_timer is not None:
+                self.after_cancel(self._queue_drag_timer)
+                self._queue_drag_timer = None
+            self._queue_drop_line.place_forget()
+            self.tree.configure(cursor="")
+            self._sync_row_actions()
+            return "break"
+
+    def _on_queue_drag_release(self, event):
+        origin = self._queue_drag_origin
+        if self._queue_drag_point is None:
+            self._queue_drag_origin = None
+            return
+        slot = self._queue_drop_slot(event.x, event.y)
+        self._cancel_queue_drag()
+        if slot is not None and self.tree.exists(origin[0]):
+            row = origin[0]
+            self._move_queue_row(row, slot[0] - int(self.tree.index(row) < slot[0]))
+
+    def _nudge_queue_row(self, offset):
+        if self._queue_drag_point is None and self.selected:
+            row = self.selected
+            new_index = max(0, min(len(self.tasks) - 1, self.tree.index(row) + offset))
+            self._move_queue_row(row, new_index)
+        return "break"
+
+    def _move_queue_row(self, row, new_index):
+        old_index = self.tree.index(row)
+        if old_index == new_index:
+            return
+        reordered = self.tasks.copy()
+        reordered.insert(new_index, reordered.pop(old_index))
+        self.tree.move(row, "", new_index)
+        self.tasks[:] = reordered
+        self.tree.selection_set(row)
+        self.tree.focus(row)
+        self.tree.see(row)
+        self._on_select(None)
+        self._save_pending_tasks()
 
     def _on_tree_motion(self, event):
         row = self.tree.identify_row(event.y)
@@ -969,6 +1115,8 @@ class DownloaderApp(tk.Tk):
         self._sync_row_actions()
 
     def _row_action_item(self):
+        if self._queue_drag_point is not None:
+            return None
         if self._hover_item:
             return self._hover_item
         if self.focus_get() == self.tree:
@@ -996,9 +1144,8 @@ class DownloaderApp(tk.Tk):
             self._row_actions.place_forget()
             return
         self._row_actions.update_idletasks()
-        width = self._row_actions.winfo_reqwidth()
         height = self._row_actions.winfo_reqheight()
-        self._row_actions.place(x=max(0, box[0] + max(4, box[2] - width - 4)),
+        self._row_actions.place(x=max(0, box[0] + 8),
                                y=box[1] + max(0, (box[3] - height) // 2))
 
     def _task_for_row(self, item):
@@ -1007,29 +1154,46 @@ class DownloaderApp(tk.Tk):
                 return task
         return None
 
-    def _invoke_row(self, method):
+    def _invoke_row(self, method, *args):
         item = self._row_action_item() or self.selected
         if item and item != self.selected:
             self.tree.selection_set(item)
             self._on_select(None)
-        method()
+        method(*args)
+
+    @staticmethod
+    def _download_action(task, state):
+        if state in ("queued", "running", "probing"):
+            return "pause"
+        if state in ("paused", "error", "expired") or (state == "cancelled" and isinstance(task, VideoDownloader)):
+            return "play"
+        return None
 
     def _apply_action_states(self, task):
         state = task.state if task else None
+        self._row_action_state = state
+        action = self._download_action(task, state)
+        tip = "暂停此任务" if action == "pause" else "继续此任务"
+        tip_changed = self.transfer_button.cget("text") != tip
+        self.transfer_button._action = action
         rules = (
-            (self.pause_button, state in ("queued", "running", "probing"), "pause"),
-            (self.resume_button, state in ("paused", "queued", "error", "expired")
-             or (isinstance(task, VideoDownloader) and state == "cancelled"), "play"),
-            (self.cancel_button, state in ("queued", "running", "paused", "probing", "error", "expired"), "cancel"),
+            (self.transfer_button, action is not None, action or "play"),
+            (self.cancel_button, state in _CANCELLABLE_STATES, "cancel"),
             (self.replace_button, isinstance(task, DownloadTask) and state not in ("running", "probing", "merging"), "link"),
+            (self.remove_button, task is not None and state != "merging", "trash"),
         )
         for button, enabled, kind in rules:
             button.state(["!disabled"] if enabled else ["disabled"])
             images = self._glyphs.get(kind)
             if images:
                 button.configure(image=images[0 if enabled else 1])
+        if tip_changed:
+            self.transfer_button.configure(text=tip)
+        self.remove_button.configure(text="合并完成后可删除" if state == "merging" else "从队列删除")
+        if tip_changed and getattr(self, "_tip_widget", None) is self.transfer_button and self._tip.winfo_viewable():
+            self._show_tip(self.transfer_button, tip)
         if task is not None and state == "done":
-            self.folder_button.pack(side="left", padx=(0, 16))
+            self.folder_button.pack(side="left", padx=(0, 12))
             image = self._glyphs.get("folder")
             if image:
                 self.folder_button.configure(image=image[0])
@@ -1104,7 +1268,7 @@ class DownloaderApp(tk.Tk):
         line = getattr(self, "_select_line", None)
         if line is None:
             return
-        if not self.selected:
+        if not self.selected or self._queue_drag_point is not None:
             line.place_forget()
             return
         box = self.tree.bbox(self.selected)
@@ -1179,16 +1343,18 @@ class DownloaderApp(tk.Tk):
         canvas.create_rectangle(1, 1, width - 2, bottom + 2, outline=self._fg, dash=(3, 2))
 
     def _rebuild_glyphs(self):
-        kinds = ("pause", "play", "cancel", "link", "folder", "file")
+        kinds = ("pause", "play", "cancel", "link", "trash", "folder")
         for kind in kinds:
             self._glyphs[kind] = (
                 self._glyph_image(kind, self._fg, False),
                 self._glyph_image(kind, self._fg, True),
             )
-        file_image = self._glyphs["file"][0]
-        self._dir_icon.configure(image=file_image)
-        self._dir_icon._image = file_image
-        self._apply_action_states(self._task_for_row(self._hover_item) if self._hover_item else self._selected_task())
+        self._dir_hover_image = self._glyph_image("folder", self._bg, background=self._fg)
+        self._dir_button.configure(image=(self._glyphs["folder"][0],
+                                          "pressed", self._dir_hover_image,
+                                          "active", self._dir_hover_image))
+        item = self._row_action_item()
+        self._apply_action_states(self._task_for_row(item) if item else self._selected_task())
         self._row_actions.configure(bg=self._bg)
         if getattr(self, "_tip", None) is not None:
             self._tip.configure(bg=self._fg)
@@ -1204,10 +1370,10 @@ class DownloaderApp(tk.Tk):
         canvas._image = image
         canvas.configure(bg=self._bg)
 
-    def _glyph_image(self, kind, color, dimmed):
+    def _glyph_image(self, kind, color, dimmed=False, *, background=None):
         if dimmed:
             color = self._mix(color, self._bg, 0.5)
-        pixels = [[self._bg for _ in range(16)] for _ in range(16)]
+        pixels = [[background or self._bg for _ in range(16)] for _ in range(16)]
 
         def dot(x, y):
             if 0 <= int(x) < 16 and 0 <= int(y) < 16:
@@ -1268,28 +1434,31 @@ class DownloaderApp(tk.Tk):
                         dist = (x - cx) ** 2 + (y - cy) ** 2
                         if 5 <= dist <= 10:
                             dot(x, y)
-        elif kind == "folder":
+        elif kind == "trash":
             for x in range(2, 14):
-                dot(x, 6)
-                dot(x, 13)
-            for y in range(6, 14):
-                dot(2, y)
-                dot(13, y)
-            for x in range(2, 8):
-                dot(x, 4)
-            dot(7, 5)
-            dot(8, 5)
-        elif kind == "file":
+                dot(x, 5)
+            for x in range(6, 10):
+                dot(x, 3)
             for x in range(4, 12):
-                dot(x, 2)
                 dot(x, 13)
-            for y in range(2, 14):
+            for y in range(6, 13):
                 dot(4, y)
                 dot(11, y)
-            dot(12, 3)
-            dot(12, 4)
-            dot(10, 4)
-            dot(11, 4)
+            for y in range(7, 12):
+                dot(7, y)
+                dot(8, y)
+        elif kind == "folder":
+            for x in range(8, 14):
+                dot(x, 6)
+            for x in range(2, 14):
+                dot(x, 13)
+            for y in range(4, 14):
+                dot(2, y)
+            for y in range(6, 14):
+                dot(13, y)
+            for x in range(2, 7):
+                dot(x, 4)
+            dot(7, 5)
         image = tk.PhotoImage(master=self, width=16, height=16)
         image.put(" ".join("{" + " ".join(row) + "}" for row in pixels))
         return image
@@ -1312,6 +1481,7 @@ class DownloaderApp(tk.Tk):
             label.pack(padx=1, pady=1)
             self._tip = tip
             self._tip_label = label
+        self._tip_widget = widget
         self._tip.configure(bg=self._fg)
         self._tip_label.configure(text=text, bg=self._bg, fg=self._fg)
         self._tip.update_idletasks()
@@ -1356,6 +1526,7 @@ class DownloaderApp(tk.Tk):
         self.log_text.configure(background=self._bg, foreground=self._fg, highlightbackground=self._fg,
                                 highlightcolor=self._fg, selectbackground=self._fg, selectforeground=self._bg)
         self._rebuild_glyphs()
+        self._queue_drop_line.configure(bg=self._fg)
         task = self._selected_task()
         self._draw_progress(task.state if task else None)
         self._draw_error()
@@ -1427,7 +1598,8 @@ class DownloaderApp(tk.Tk):
             pass
 
     def _choose_dir(self):
-        d = filedialog.askdirectory(initialdir=self.dir_var.get() or os.path.expanduser("~"))
+        d = filedialog.askdirectory(parent=self, title="选择保存目录",
+                                     initialdir=self.dir_var.get() or os.path.expanduser("~"))
         if d:
             self.dir_var.set(d)
             self._save_settings()
@@ -1453,26 +1625,17 @@ class DownloaderApp(tk.Tk):
         if not out:
             out = os.path.join(os.path.expanduser("~"), "Downloads")
         try:
-            threads = max(1, min(64, int(self.threads_var.get())))
-        except (TypeError, ValueError, tk.TclError):
-            threads = 8
-        try:
             rate = max(0, float(self.rate_var.get()))
         except (TypeError, ValueError):
             rate = 0
-        try:
-            self.max_concurrent = max(1, min(16, int(self.max_tasks_var.get())))
-        except (TypeError, ValueError, tk.TclError):
-            self.max_concurrent = 3
         proxy = self.proxy_var.get().strip()
 
         kind = detect_kind(url)
-        task = self._make_task(url, out, threads, rate, kind, proxy=proxy)
-        if self._running_count() >= self.max_concurrent:
+        task = self._make_task(url, out, self.threads_per_task, rate, kind, proxy=proxy)
+        if self._should_queue_task(task):
             task.state = "queued"
             self._register_task(task, kind, rate, proxy, queued=True)
-            self._log("已加入队列（并行任务已达上限 %d）: %s [%s]"
-                      % (self.max_concurrent, url, kind.upper()))
+            self._log("已加入队列: %s [%s]" % (url, kind.upper()))
         else:
             self._register_task(task, kind, rate, proxy)
             self._log("添加任务: %s [%s]" % (url, kind.upper()))
@@ -1546,8 +1709,11 @@ class DownloaderApp(tk.Tk):
                                        filename=record.get("filename") or None,
                                        proxy=proxy, extra_headers=extra,
                                        source_url=record.get("source_url"))
-                if isinstance(task, DownloadTask) and record.get("pending_url"):
-                    task.replace_url(record["pending_url"])
+                if isinstance(task, DownloadTask):
+                    task.set_thread_limit(threads)
+                    task.reject_webpage = record.get("reject_webpage") is True
+                    if record.get("pending_url"):
+                        task.replace_url(record["pending_url"])
                 # 新建对象没有工作线程；标为暂停，让 resume() 重建工作线程。
                 task.state = "paused"
                 task.total = record.get("total")
@@ -1622,6 +1788,9 @@ class DownloaderApp(tk.Tk):
             if extra:
                 rec["extra_headers"] = dict(extra)
             if isinstance(task, DownloadTask):
+                rec["threads"] = task.thread_limit
+                if task.reject_webpage:
+                    rec["reject_webpage"] = True
                 if task.source_url:
                     rec["source_url"] = task.source_url
                 if task._pending_url:
@@ -1634,26 +1803,69 @@ class DownloaderApp(tk.Tk):
         return sum(1 for t in self.tasks
                    if t.state in ("idle", "probing", "running", "merging"))
 
+    def _waiting_for_removed_http_task(self, task):
+        if not isinstance(task, DownloadTask):
+            return False
+        directory = os.path.normcase(os.path.abspath(task.output_dir))
+        urls = {task.url, task.source_url} - {None}
+        for previous in self._removed_http_tasks:
+            if (not previous.has_live_worker()
+                    or os.path.normcase(os.path.abspath(previous.output_dir)) != directory):
+                continue
+            if urls.intersection((previous.url, previous.source_url)):
+                return True
+            if task.filename and task.filename.casefold() == previous.filename.casefold():
+                return True
+        return False
+
+    def _should_queue_task(self, task):
+        return (self._queue_drag_point is not None or self._running_count() >= self.max_concurrent
+                or any(previous.state == "queued" for previous in self.tasks)
+                or self._waiting_for_removed_http_task(task))
+
     def _try_start_queued(self):
         """按顺序启动排队任务，直到填满并行上限。"""
+        self._removed_http_tasks[:] = [task for task in self._removed_http_tasks if task.has_live_worker()]
+        if self._queue_drag_point is not None:
+            return
         for t in self.tasks:
             if t.state != "queued":
                 continue
-            if self._running_count() >= self.max_concurrent:
+            if self._running_count() >= self.max_concurrent or self._waiting_for_removed_http_task(t):
                 break
             t.state = "idle"
             t.error = None
             t.start()
 
-    def _on_max_tasks_change(self):
-        """并行上限变化：立即尝试放行排队任务，并保存设置。"""
+    def _on_download_limits_change(self, *_trace_args):
         try:
-            self.max_concurrent = max(1, min(16, int(self.max_tasks_var.get())))
-        except (TypeError, ValueError, tk.TclError):
-            self.max_concurrent = 3
-        self.max_tasks_var.set(self.max_concurrent)
-        self._try_start_queued()
-        self._save_settings()
+            thread_input = self.getvar(str(self.threads_var))
+            task_input = self.getvar(str(self.max_tasks_var))
+        except tk.TclError:
+            return
+        threads = _download_limit(thread_input, self.threads_per_task, 64)
+        max_tasks = _download_limit(task_input, self.max_concurrent, 16)
+        threads_changed = threads != self.threads_per_task
+        max_changed = max_tasks != self.max_concurrent
+        self.threads_per_task = threads
+        self.max_concurrent = max_tasks
+        if threads_changed:
+            for task in self.tasks:
+                if task.state != "done":
+                    task.set_thread_limit(threads)
+            self._save_pending_tasks()
+        if max_changed:
+            self._try_start_queued()
+        if threads_changed or max_changed:
+            self._save_settings()
+
+    def _commit_download_limits(self, event=None):
+        edited = str(event.widget.cget("textvariable")) if event is not None else None
+        for variable, value in ((self.threads_var, self.threads_per_task),
+                                (self.max_tasks_var, self.max_concurrent)):
+            name = str(variable)
+            if (edited is None or edited == name) and str(self.getvar(name)) != str(value):
+                variable.set(value)
 
     def _selected_task(self):
         if self.selected is None:
@@ -1663,31 +1875,24 @@ class DownloaderApp(tk.Tk):
                 return t
         return None
 
-    def _pause(self):
-        t = self._selected_task()
-        if t is None:
-            return
-        if t.state == "queued":
-            t.state = "paused"
+    def _toggle_download(self, action):
+        task = self._selected_task()
+        state = task.state if task else None
+        if action and action == self._download_action(task, state):
+            if action == "play":
+                if self._waiting_for_removed_http_task(task):
+                    messagebox.showinfo("正在保存断点", "请等上一项下载停止后再继续。", parent=self)
+                    return
+                if self._running_count() >= self.max_concurrent:
+                    messagebox.showinfo("已达并行上限", "请等待正在进行的任务结束，或调高「同时下载」。", parent=self)
+                    return
+                task.resume()
+            elif state == "queued":
+                task.state = "paused"
+            else:
+                task.pause()
             self._save_pending_tasks()
-        else:
-            t.pause()
-
-    def _resume(self):
-        t = self._selected_task()
-        if t is None:
-            return
-        if t.state == "queued":
-            if self._running_count() >= self.max_concurrent:
-                messagebox.showinfo("已达上限",
-                                    "并行任务已达上限（%d）；可调大下载队列标题右侧的「同时下载」或等待。"
-                                    % self.max_concurrent)
-                return
-            t.state = "idle"
-            t.start()
-        else:
-            t.resume()
-        self._save_pending_tasks()
+        self._sync_row_actions()
 
     def _replace_url(self):
         """更新失败/暂停 HTTP 任务的地址，同时保留已有分片。"""
@@ -1718,11 +1923,66 @@ class DownloaderApp(tk.Tk):
         self._save_pending_tasks()
         self._log("已保存候选地址；点击“继续”后校验并恢复，原有分片将保留。")
 
+    def _confirm_queue_action(self, title, message):
+        self._hide_tip()
+        return messagebox.askyesno(title, message, parent=self, icon="warning", default="no")
+
     def _cancel(self):
-        t = self._selected_task()
-        if t and t.state in ("queued", "running", "paused", "probing",
-                             "error", "expired"):
-            t.cancel()
+        task = self._selected_task()
+        if task is None or task.state not in _CANCELLABLE_STATES:
+            return
+        label = self.tree.set(self.task_rows[id(task)], "name")
+        message = "取消「%s」的下载？\n\n任务会保留在队列中。" % label
+        if isinstance(task, DownloadTask):
+            message += "\n未完成的下载数据和断点记录将被清除。"
+        if not self._confirm_queue_action("取消下载", message):
+            return
+        if id(task) in self.task_rows and task.state in _CANCELLABLE_STATES:
+            task.cancel()
+            self._save_pending_tasks()
+            self._sync_row_actions()
+
+    def _remove_task(self):
+        task = self._selected_task()
+        if task is None or task.state == "merging":
+            return
+        row = self.task_rows[id(task)]
+        label = self.tree.set(row, "name")
+        if not self._confirm_queue_action(
+            "删除下载任务",
+            "从下载队列删除「%s」？\n\n仍在下载的任务将停止，已保存的文件会保留。" % label,
+        ):
+            return
+        task_id = id(task)
+        if task_id not in self.task_rows:
+            return
+        if task.state == "merging":
+            messagebox.showinfo("正在合并", "请在文件合并完成后删除此任务。", parent=self)
+            return
+        if task.state not in ("done", "cancelled"):
+            if isinstance(task, DownloadTask):
+                task.cancel(keep_parts=True)
+            else:
+                task.cancel()
+        if isinstance(task, DownloadTask) and task.has_live_worker():
+            self._removed_http_tasks.append(task)
+
+        next_row = self.tree.next(row) or self.tree.prev(row)
+        if self._hover_item == row:
+            self._hover_item = None
+        self.tasks.remove(task)
+        self.task_rows.pop(task_id)
+        self.task_options.pop(task_id)
+        self._row_values.pop(row, None)
+        self._bridge_tasks.pop(self._bridge_ids.pop(task_id, None), None)
+        self.tree.delete(row)
+        if next_row and not self.tree.selection():
+            self.tree.selection_set(next_row)
+            self.tree.focus(next_row)
+        if not self.tasks:
+            self.empty_panel.place(relx=0.5, rely=0.5, anchor="center")
+        self._save_pending_tasks()
+        self._on_select(None)
 
     def _clear_log(self):
         self.log_text.configure(state="normal")
@@ -1775,7 +2035,8 @@ class DownloaderApp(tk.Tk):
         try:
             rpc_origin = str(self._cfg.get("rpc_origin") or "") if self._cfg.get("rpc_secret") else ""
             self.bridge = BrowserBridge(port=port, on_add=self._bridge_on_add,
-                                        on_ping=lambda: {**self._bridge_status_cache, "download_capture": True},
+                                        on_ping=lambda: {**self._bridge_status_cache, "download_capture": True,
+                                                         "choose_directory": True},
                                         on_tasks=self._bridge_task_list, on_action=self._bridge_on_action,
                                         on_rpc=self._on_rpc, rpc_origin=rpc_origin)
             self.bridge.start()
@@ -1976,19 +2237,21 @@ class DownloaderApp(tk.Tk):
             self._save_pending_tasks()
             return {"ok": True, "message": "已暂停"}
         if action == "resume":
+            if state not in ("queued", "paused", "error", "expired"):
+                return {"ok": False, "error": "任务当前状态不能继续"}
+            if self._waiting_for_removed_http_task(task):
+                return {"ok": False, "error": "请等上一项下载停止后再继续"}
+            if self._running_count() >= self.max_concurrent:
+                return {"ok": False, "error": "并行任务已达上限"}
             if state == "queued":
-                if self._running_count() >= self.max_concurrent:
-                    return {"ok": False, "error": "并行任务已达上限"}
                 task.state = "idle"
                 task.start()
-            elif state in ("paused", "error", "expired"):
-                task.resume()
             else:
-                return {"ok": False, "error": "任务当前状态不能继续"}
+                task.resume()
             self._save_pending_tasks()
             return {"ok": True, "message": "已继续"}
         if action == "cancel":
-            if state not in ("queued", "running", "paused", "probing", "error", "expired"):
+            if state not in _CANCELLABLE_STATES:
                 return {"ok": False, "error": "任务当前状态不能取消"}
             task.cancel()
             self._save_pending_tasks()
@@ -2002,14 +2265,19 @@ class DownloaderApp(tk.Tk):
         return {"ok": False, "error": "unsupported action"}
 
     def _bridge_on_add(self, payload):
+        folder_request = payload.get("directory_request")
+        if folder_request is not None and (
+            not isinstance(folder_request, str) or not re.fullmatch(r"[0-9a-f]{32}", folder_request)
+        ):
+            return {"ok": False, "added": 0, "results": [], "error": "无效的目录选择请求"}
         if payload.get("source") == "browser-auto-capture":
-            return self._bridge_capture(payload)
+            return self._bridge_capture(payload, folder_request)
         with self._update_lock:
             if self._applying_update:
                 return {"ok": False, "added": 0, "results": [], "error": "下载器正在更新，请稍后重试。"}
-            return self._bridge_accept(payload)
+            return self._bridge_accept(payload, folder_request)
 
-    def _bridge_capture(self, payload):
+    def _bridge_capture(self, payload, folder_request=None):
         deadline = time.monotonic() + 6
         declined = {"ok": True, "added": 0, "results": [{"ok": False}]}
         items = payload.get("items")
@@ -2029,7 +2297,7 @@ class DownloaderApp(tk.Tk):
         with self._update_lock:
             if self._applying_update or time.monotonic() >= deadline:
                 return declined
-            self._bridge_queue.put(dict(item, capture_ack=acknowledged))
+            self._bridge_queue.put(dict(item, capture_ack=acknowledged, directory_request=folder_request))
         try:
             if acknowledged.result(timeout=max(0, deadline - time.monotonic())):
                 return {"ok": True, "added": 1, "results": [{"ok": True}]}
@@ -2037,7 +2305,7 @@ class DownloaderApp(tk.Tk):
             acknowledged.cancel()
         return declined
 
-    def _bridge_accept(self, payload):
+    def _bridge_accept(self, payload, folder_request=None):
         """桥接服务收到下载请求（HTTP 线程调用），返回给扩展的响应。
 
         这里只做校验与轻量预检，真正的任务添加通过队列投递到主线程。
@@ -2063,10 +2331,16 @@ class DownloaderApp(tk.Tk):
             extra = normalized["extra_headers"]
             info = {}
             if do_check:
-                ok, info = self._bridge_precheck(url, extra)
-                if not ok:
-                    results.append(info)
-                    continue
+                kind = normalized.get("kind") or detect_kind(url)
+                if payload.get("defer_precheck") is True and kind == "http":
+                    normalized["reject_webpage"] = True
+                else:
+                    ok, info = self._bridge_precheck(url, extra)
+                    if not ok:
+                        results.append(info)
+                        continue
+            if folder_request:
+                normalized["directory_request"] = folder_request
             self._bridge_queue.put(normalized)
             results.append({"url": url, "ok": True, "reason": "",
                             "size": info.get("size"),
@@ -2129,10 +2403,6 @@ class DownloaderApp(tk.Tk):
         if not out:
             out = os.path.join(os.path.expanduser("~"), "Downloads")
         try:
-            threads = max(1, min(64, int(self.threads_var.get())))
-        except (TypeError, ValueError, tk.TclError):
-            threads = 8
-        try:
             rate = max(0, float(self.rate_var.get()))
         except (TypeError, ValueError):
             rate = 0
@@ -2147,13 +2417,15 @@ class DownloaderApp(tk.Tk):
                 url = str(it.get("url") or "")
                 kind = it.get("kind") or detect_kind(url)
                 target = it.get("output_dir") or out   # aria2 RPC 可指定默认目录下的子目录
-                task = self._make_task(url, target, threads, rate, kind,
+                task = self._make_task(url, target, self.threads_per_task, rate, kind,
                                        filename=sanitize_filename(it.get("filename")) or None,
                                        proxy=proxy,
                                        extra_headers=it.get("extra_headers"))
+                if isinstance(task, DownloadTask):
+                    task.reject_webpage = it.get("reject_webpage") is True
                 if it.get("bridge_id"):
                     task._bridge_id_hint = it["bridge_id"]
-                if self._running_count() >= self.max_concurrent:
+                if self._should_queue_task(task):
                     task.state = "queued"
                     self._register_task(task, kind, rate, proxy, queued=True)
                 else:
@@ -2196,8 +2468,51 @@ class DownloaderApp(tk.Tk):
                 pending.append(self._bridge_queue.get_nowait())
         except queue.Empty:
             pass
-        if pending:
-            self._add_external_items(pending)
+        ready = []
+        schedule_picker = not self._bridge_folder_items
+        for item in pending:
+            request = item.pop("directory_request", None)
+            if not request:
+                ready.append(item)
+                continue
+            if request in self._bridge_folder_choices:
+                target = self._bridge_folder_choices[request]
+                if target:
+                    item["output_dir"] = target
+                    ready.append(item)
+                elif (capture := item.get("capture_ack")) is not None and capture.set_running_or_notify_cancel():
+                    capture.set_result(False)
+                continue
+            capture = item.pop("capture_ack", None)
+            if capture is not None and not capture.set_running_or_notify_cancel():
+                continue
+            self._bridge_folder_items.setdefault(request, []).append(item)
+            if capture is not None:
+                capture.set_result(True)
+        if ready:
+            self._add_external_items(ready)
+        if schedule_picker and self._bridge_folder_items:
+            self.after(0, self._choose_bridge_folder)
+
+    def _choose_bridge_folder(self):
+        request = next(iter(self._bridge_folder_items))
+        self.deiconify()
+        self.lift()
+        target = filedialog.askdirectory(parent=self, title="选择下载保存目录", mustexist=True,
+                                         initialdir=self._default_download_dir())
+        items = self._bridge_folder_items.pop(request)
+        # A submission can arrive in several HTTP batches while the chooser is open.
+        if len(self._bridge_folder_choices) >= 128:
+            self._bridge_folder_choices.pop(next(iter(self._bridge_folder_choices)))
+        self._bridge_folder_choices[request] = target
+        if target:
+            for item in items:
+                item["output_dir"] = target
+            self._add_external_items(items)
+        else:
+            self._log("未选择目录，已取消这批浏览器下载。")
+        if self._bridge_folder_items:
+            self.after(0, self._choose_bridge_folder)
 
     def _handle_expired_tasks(self):
         """轮询发现「源已过期」的任务时弹一次换址提示（不重复打扰）。"""
@@ -2220,7 +2535,7 @@ class DownloaderApp(tk.Tk):
             "点“取消”可稍后把指针移到该行，点“更换地址”手动处理"
             % (label, task.error or ""),
             parent=self).result
-        if url:
+        if url and task in self.tasks:
             self._supply_new_url(task, url.strip())
 
     def _supply_new_url(self, task, url):
@@ -2259,7 +2574,8 @@ class DownloaderApp(tk.Tk):
         self._process_bridge_queue()
         if self._process_updates():
             return
-        self._handle_expired_tasks()
+        if not self._bridge_folder_items:
+            self._handle_expired_tasks()
         self._try_start_queued()
         now = time.time()
         action_item = self._row_action_item()
@@ -2274,12 +2590,11 @@ class DownloaderApp(tk.Tk):
             speed = human_size(st["speed"]) + "/s" if st["speed"] else "-"
             pct = "%.1f%%" % (st["progress"] * 100) if st["total"] else "-"
             values = (name, state_cn, size, speed, pct)
-            previous = self._row_values.get(item)
-            if previous != values:
+            if self._row_values.get(item) != values:
                 self.tree.item(item, values=values)
                 self._row_values[item] = values
-                if item == action_item and (previous is None or previous[1] != state_cn):
-                    self._sync_row_actions()
+            if item == action_item and st["state"] != self._row_action_state:
+                self._sync_row_actions()
         summary = "%d 个任务 / %d 项进行中" % (len(self.tasks), self._running_count())
         if self.queue_var.get() != summary:
             self.queue_var.set(summary)
@@ -2400,21 +2715,14 @@ class DownloaderApp(tk.Tk):
 
     def _save_settings(self):
         """保存界面设置（目录/线程/限速/代理/并行上限），下次启动自动恢复。"""
-        for variable, default, upper in ((self.threads_var, 8, 64),
-                                          (self.max_tasks_var, 3, 16)):
-            try:
-                value = max(1, min(upper, int(variable.get())))
-            except (TypeError, ValueError, tk.TclError):
-                value = default
-            variable.set(value)
         save_config({
             **{key: self._cfg[key] for key in ("rpc_origin", "rpc_secret") if key in self._cfg},
             "theme": self.theme_mode,
             "dir": self.dir_var.get().strip(),
-            "threads": self.threads_var.get(),
+            "threads": self.threads_per_task,
             "rate": self.rate_var.get().strip(),
             "proxy": self.proxy_var.get().strip(),
-            "max_tasks": self.max_tasks_var.get(),
+            "max_tasks": self.max_concurrent,
             "refresh_cmd": self.refresh_cmd_var.get().strip(),
             "browser_bridge": bool(self.bridge_var.get()),
             "tls_impersonate": bool(self.tls_var.get()),

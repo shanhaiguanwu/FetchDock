@@ -28,7 +28,7 @@ import urllib.parse
 import urllib.request
 from .transfer import redact_log
 
-from .downloader import (DEFAULT_UA, SOCKET_TIMEOUT, CancelledError,
+from .downloader import (DEFAULT_UA, SOCKET_TIMEOUT, CancelledError, FragmentSlots,
                         sanitize_filename, http_open, unique_filename,
                         UrlExpiredError, is_expiry_error, run_refresh_hook)
 
@@ -64,6 +64,7 @@ class HlsDownloader:
         self.output_dir = output_dir
         self.filename = filename or ""
         self.max_workers = max(1, int(max_workers))
+        self._fragment_slots = FragmentSlots(self.max_workers)
         self.proxy = (proxy or "").strip() or None
         self.extra_headers = dict(extra_headers or {})
         self._refresh_hook = refresh
@@ -89,6 +90,10 @@ class HlsDownloader:
         self._segment_done = 0
 
     # -------------------- 对外接口 --------------------
+
+    def set_thread_limit(self, limit):
+        self.max_workers = max(1, int(limit))
+        self._fragment_slots.set_limit(self.max_workers)
 
     def start(self):
         os.makedirs(self.output_dir, exist_ok=True)
@@ -386,11 +391,9 @@ class HlsDownloader:
                        or (isinstance(results[i], tuple) and results[i][0] == "ERR")]
             if not pending:
                 break
-            sem = threading.BoundedSemaphore(self.max_workers)
-
             def work(i):
                 try:
-                    sem.acquire()
+                    self._fragment_slots.acquire()
                     self._check_cancel()
                     seg_url = self._resolve(self._media_url, segments[i])
                     data, last_err = None, None
@@ -408,7 +411,7 @@ class HlsDownloader:
                 except Exception as e:
                     results[i] = ("ERR", str(e))
                 finally:
-                    sem.release()
+                    self._fragment_slots.release()
 
             workers = [threading.Thread(target=work, args=(i,), daemon=True)
                        for i in pending]
