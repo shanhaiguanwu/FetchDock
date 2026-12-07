@@ -8,6 +8,7 @@ import threading
 import unittest
 import urllib.error
 import urllib.request
+from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import patch
 
@@ -21,6 +22,7 @@ class _Fixture:
     def __init__(self):
         self.content = bytes(range(256)) * 16
         self.requests = []
+        self.request_headers = []
         fixture = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -29,6 +31,7 @@ class _Fixture:
 
             def do_GET(self):
                 fixture.requests.append(self.path)
+                fixture.request_headers.append(dict(self.headers))
                 if self.path == "/gone":
                     self.send_error(403)
                     return
@@ -36,6 +39,14 @@ class _Fixture:
                     self.send_error(503)
                     return
                 rng = self.headers.get("Range")
+                if self.path == "/html" or (self.path == "/html-after-probe" and rng != "bytes=0-0"):
+                    body = b"<html>fixture notice</html>"
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/html")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
                 if not rng:
                     body = fixture.content
                     self.send_response(200)
@@ -97,8 +108,10 @@ class SwitchSourceTests(unittest.TestCase):
 
     def test_switch_source_clears_parts_and_meta(self):
         task = self._partial_task()
-        dropped = task.switch_source("https://hf-mirror.com/a/b/resolve/main/c")
-        self.assertEqual(dropped, 512)
+        task.switch_source(self.fixture.base + "/mirror")
+        self.assertTrue(task._has_parts())
+        self.assertEqual(task.checkpoint_bytes(), 512)
+        task._probe_mirror()
         self.assertFalse(os.path.exists(task._data_path()))
         self.assertFalse(os.path.exists(task._meta_path()))
         self.assertFalse(task._has_parts())
@@ -107,21 +120,24 @@ class SwitchSourceTests(unittest.TestCase):
         task = self._partial_task()
         task._etag = '"origin"'
         task._content_type = "application/octet-stream"
-        task.switch_source("https://hf-mirror.com/a/b/resolve/main/c")
+        mirror = self.fixture.base + "/mirror"
+        task.switch_source(mirror)
+        task._probe_mirror()
         self.assertEqual(task.downloaded_total(), 0)
         self.assertIsNone(task.total)
         self.assertIsNone(task._etag)
         self.assertIsNone(task._content_type)
         self.assertEqual(task._segment_downloaded, {})
         self.assertEqual(task._segments, [])
-        self.assertEqual(task.url, "https://hf-mirror.com/a/b/resolve/main/c")
+        self.assertEqual(task.url, mirror)
         self.assertIsNone(task.source_url)
         self.assertEqual(task.state, "idle")
 
     def test_switch_source_never_resumes(self):
         """换源后不得续传：镜像 ETag 必然不同，续传会拼出损坏文件。"""
         task = self._partial_task()
-        task.switch_source("https://hf-mirror.com/a/b/resolve/main/c")
+        task.switch_source(self.fixture.base + "/mirror")
+        task._probe_mirror()
         self.assertEqual(task._resume_bytes, 0)
         self.assertEqual(task._downloaded, 0)
         self.assertFalse(task._has_parts())
@@ -147,19 +163,92 @@ class SwitchSourceTests(unittest.TestCase):
         task = self._partial_task()
         task._resume_bytes = 1024
         task._downloaded = 512
-        self.assertEqual(task.switch_source("https://hf-mirror.com/a/b/c"), 1536)
+        self.assertEqual(task.checkpoint_bytes(), 1536)
 
     def test_switch_source_on_fresh_task_drops_nothing(self):
         task = DownloadTask(self.fixture.base + "/file", self.temp.name,
                             filename="file.bin", threads=1)
-        self.assertEqual(task.switch_source("https://hf-mirror.com/a/b/c"), 0)
+        self.assertEqual(task.checkpoint_bytes(), 0)
+
+    def test_restored_progress_is_available_when_original_probe_fails(self):
+        saved = self._partial_task()
+        restored = DownloadTask(saved.url, self.temp.name, filename=saved.filename)
+        with patch.object(restored, "_probe", side_effect=TimeoutError("fixture timeout")):
+            restored._run()
+        self.assertEqual(restored.state, "error")
+        self.assertEqual(restored.checkpoint_bytes(), 512)
+        self.assertTrue(restored._has_parts())
+
+    def test_html_at_switch_time_preserves_original_source_and_checkpoint(self):
+        task = self._partial_task()
+        task.extra_headers["Authorization"] = "Bearer fixture"
+        old_url = task.url
+        data = Path(task._data_path()).read_bytes()
+        metadata = Path(task._meta_path()).read_bytes()
+        task.switch_source(self.fixture.base + "/html")
+        task._run()
+        self.assertEqual(task.state, "error")
+        self.assertIn("镜像未返回可下载的文件", task.error)
+        self.assertEqual(task.url, old_url)
+        self.assertEqual(task.extra_headers["Authorization"], "Bearer fixture")
+        self.assertIsNone(task._pending_mirror_url)
+        self.assertEqual(Path(task._data_path()).read_bytes(), data)
+        self.assertEqual(Path(task._meta_path()).read_bytes(), metadata)
+
+    def test_switch_probe_and_download_do_not_forward_original_headers(self):
+        task = self._partial_task()
+        task.extra_headers.update({"Authorization": "Bearer fixture", "Cookie": "test=fixture",
+                                   "Referer": "https://example.test/private"})
+        task.switch_source(self.fixture.base + "/mirror")
+        task._run()
+        self.assertEqual(task.state, "done", task.error)
+        self.assertGreaterEqual(len(self.fixture.request_headers), 2)
+        for headers in self.fixture.request_headers:
+            self.assertTrue({"authorization", "cookie", "referer"}.isdisjoint(
+                name.lower() for name in headers))
+
+    def test_saved_pending_switch_does_not_discard_an_existing_mirror_checkpoint(self):
+        saved = self._partial_task()
+        original = saved.url
+        mirror = self.fixture.base + "/mirror"
+        saved.url = self.fixture.base + "/redirected"
+        saved.source_url = mirror
+        Path(saved._data_path()).write_bytes(self.fixture.content[:512] + bytes(saved.total - 512))
+        self.assertTrue(saved._save_meta())
+
+        restored = DownloadTask(original, self.temp.name, filename=saved.filename,
+                                extra_headers={"Authorization": "Bearer fixture"})
+        restored.switch_source(mirror)
+        restored._run()
+        self.assertEqual(restored.state, "done", restored.error)
+        self.assertIsNone(restored._pending_mirror_url)
+        self.assertEqual(Path(restored.final_path).read_bytes(), self.fixture.content)
+        first_probe, *transfers = self.fixture.request_headers
+        self.assertEqual(first_probe["Range"], "bytes=0-0")
+        self.assertNotIn("Authorization", first_probe)
+        self.assertTrue(transfers)
+        self.assertTrue(all(not headers.get("Authorization") for headers in transfers))
+        self.assertEqual(transfers[0]["Range"], "bytes=512-4095")
+
+    def test_html_after_mirror_probe_is_not_saved_as_success(self):
+        task = self._partial_task()
+        task.switch_source(self.fixture.base + "/html-after-probe")
+        task._run()
+        self.assertNotEqual(task.state, "done")
+        self.assertFalse(os.path.exists(task.final_path))
 
     def test_switch_source_allows_restart(self):
-        """换源后可以正常启动新下载。"""
+        """探测失败前暂停过的任务，换源后仍可启动。"""
         task = self._partial_task()
-        task.switch_source(self.fixture.base + "/file")
+        task.state = "error"
+        task._pause_evt.clear()
+        task.switch_source(self.fixture.base + "/mirror")
         task.start()
-        task._worker.join(10)
+        try:
+            self.assertTrue(task._pause_evt.is_set())
+        finally:
+            task._pause_evt.set()
+            task._worker.join(10)
         self.assertFalse(task._worker.is_alive())
         self.assertEqual(task.state, "done", task.error)
         with open(task.final_path, "rb") as f:
@@ -252,9 +341,7 @@ class MirrorDecisionTests(unittest.TestCase):
     def test_no_candidates_for_netdisk_link(self):
         """网盘直链带时效签名，没有镜像：不应弹窗。"""
         url = "https://pan.baidu.com/s/1abc?sign=xxx"
-        self.assertFalse(ms.has_mirror(url))
-        self.assertIsNone(ms.recommend(ms.measure_all(
-            ms.candidates_for(url), window=0)))
+        self.assertEqual(len(ms.candidates_for(url)), 1)
 
     def test_recommendation_uses_mirror_url(self):
         rows = [
@@ -273,7 +360,7 @@ class MirrorDecisionTests(unittest.TestCase):
         task = DownloadTask("https://huggingface.co/a/b/resolve/main/c",
                             temp.name, filename="c", threads=1)
         task.switch_source("https://hf-mirror.com/a/b/resolve/main/c")
-        self.assertEqual(task.url, "https://hf-mirror.com/a/b/resolve/main/c")
+        self.assertEqual(task._pending_mirror_url, "https://hf-mirror.com/a/b/resolve/main/c")
 
 
 if __name__ == "__main__":

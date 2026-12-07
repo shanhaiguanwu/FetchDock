@@ -17,6 +17,7 @@
 镜像清单与实测数据见 docs/MIRROR_SOURCES.md。
 """
 
+import re
 import threading
 import time
 import urllib.error
@@ -50,15 +51,9 @@ MIN_SPEED_RATIO = 1.3      # 镜像需超过直连这么多倍才推荐
 # docker.1panel.live）与限流的高校站（清华 TUNA、中科大、北外）**不得**加入。
 
 def _swap_host(url, host):
-    """只替换主机名，保留路径、查询串与片段。"""
+    """替换主机名，仅保留已审查的路径和查询参数。"""
     parsed = urllib.parse.urlsplit(url)
-    if not parsed.hostname:
-        return None
-    netloc = host
-    if parsed.port:
-        netloc = "%s:%d" % (host, parsed.port)
-    return urllib.parse.urlunsplit((parsed.scheme, netloc, parsed.path,
-                                    parsed.query, parsed.fragment))
+    return urllib.parse.urlunsplit(("https", host, parsed.path, parsed.query, ""))
 
 
 def _prefix_url(url, prefix):
@@ -77,16 +72,20 @@ MIRROR_MAP = {
     "raw.githubusercontent.com": [
         ("gh-proxy.com", _prefix_url, "https://gh-proxy.com/"),
     ],
-    "objects.githubusercontent.com": [
-        ("gh-proxy.com", _prefix_url, "https://gh-proxy.com/"),
-    ],
 }
+
+PUBLIC_FILE_PATHS = {
+    "huggingface.co": re.compile(
+        r"/(?:(?:datasets|spaces)/[^/]+/[^/]+|[^/]+(?:/[^/]+)?)/resolve/[^/]+/.+"),
+    "github.com": re.compile(r"/[^/]+/[^/]+/(?:releases/download/[^/]+|archive|raw/[^/]+)/.+"),
+    "raw.githubusercontent.com": re.compile(r"/[^/]+/[^/]+/[^/]+/.+"),
+}
+SAFE_TASK_HEADERS = {"accept", "accept-encoding", "referer", "user-agent"}
 
 
 def is_valid_url(url):
     """是否为可用于测速的 HTTP/HTTPS 地址（不接受内嵌凭据）。"""
-    if not isinstance(url, str) or not url or any(
-            ch in url for ch in "\r\n\t "):
+    if not isinstance(url, str) or not url or re.search(r"[\x00-\x20\x7f]", url):
         return False
     try:
         parsed = urllib.parse.urlsplit(url)
@@ -94,10 +93,10 @@ def is_valid_url(url):
     except ValueError:
         return False
     return (parsed.scheme in ("http", "https") and bool(parsed.hostname)
-            and not parsed.username and port != 0)
+            and parsed.username is None and parsed.password is None and port != 0)
 
 
-def candidates_for(url):
+def candidates_for(url, headers=None):
     """返回候选列表，第 0 项恒为原直连地址。
 
     无映射、无效地址或超出上限时，只返回直连（或空列表）。
@@ -105,20 +104,19 @@ def candidates_for(url):
     if not is_valid_url(url):
         return []
     result = [{"name": "直连", "url": url, "mirror": False}]
-    try:
-        host = (urllib.parse.urlsplit(url).hostname or "").lower()
-    except ValueError:
+    parsed = urllib.parse.urlsplit(url)
+    host = parsed.hostname
+    path = PUBLIC_FILE_PATHS.get(host)
+    safe_query = not parsed.query or (host == "huggingface.co" and parsed.query == "download=true")
+    if (parsed.scheme != "https" or parsed.port not in (None, 443) or parsed.fragment
+            or not safe_query or path is None or not path.fullmatch(parsed.path)
+            or any(key.lower() not in SAFE_TASK_HEADERS for key in (headers or {}))):
         return result
     for name, transform, arg in MIRROR_MAP.get(host, ()):
         mapped = transform(url, arg)
         if mapped and is_valid_url(mapped) and len(result) < MAX_CANDIDATES:
             result.append({"name": name, "url": mapped, "mirror": True})
     return result
-
-
-def has_mirror(url):
-    """该地址是否存在镜像候选（决定是否值得测速与弹窗）。"""
-    return any(item["mirror"] for item in candidates_for(url))
 
 
 # ---------------------------------------------------------------------------
@@ -139,10 +137,20 @@ def _open_once(url, opener, ua, byte_range, timeout):
         "User-Agent": ua,
         "Range": byte_range,
         "Accept": "*/*",
+        "Accept-Encoding": "identity",
     })
     started = time.time()
     resp = opener.open(req, timeout=timeout)
     return resp, time.time() - started
+
+
+def is_html_response(content_type):
+    mime = content_type.split(";", 1)[0].strip().lower()
+    return mime in ("text/html", "application/xhtml+xml")
+
+
+def is_file_response(status, content_type):
+    return status in (200, 206) and not is_html_response(content_type)
 
 
 def probe_quality(url, proxy=None, timeout=PROBE_TIMEOUT, window=SPEED_WINDOW):
@@ -180,6 +188,9 @@ def probe_quality(url, proxy=None, timeout=PROBE_TIMEOUT, window=SPEED_WINDOW):
             result["error"] = _short(exc)
             continue
         try:
+            if not is_file_response(resp.status, resp.headers.get("Content-Type", "")):
+                result["error"] = "未返回可下载的文件"
+                return result
             result["ok"] = True
             result["ttfb_ms"] = int(elapsed * 1000)
             result["error"] = ""
@@ -190,19 +201,25 @@ def probe_quality(url, proxy=None, timeout=PROBE_TIMEOUT, window=SPEED_WINDOW):
                 pass
         # ---- 第二步：另发大区间请求测吞吐 ----
         if window > 0:
-            result["speed"] = _speed_of(url, opener, ua, timeout, window)
+            speed = _speed_of(url, opener, ua, timeout, window)
+            if speed is None:
+                result.update(ok=False, error="测速请求未返回可下载的文件")
+            else:
+                result["speed"] = speed
         return result
     return result
 
 
 def _speed_of(url, opener, ua, timeout, window):
-    """用大区间请求测吞吐；失败按 0 处理（连通性已单独判定）。"""
+    """网络失败按 0 处理，确认响应不是文件时返回 None。"""
     try:
         resp, _elapsed = _open_once(url, opener, ua,
                                     "bytes=0-%d" % (SPEED_RANGE - 1), timeout)
     except Exception:
         return 0.0
     try:
+        if not is_file_response(resp.status, resp.headers.get("Content-Type", "")):
+            return None
         return _measure_speed(resp, window)
     finally:
         try:

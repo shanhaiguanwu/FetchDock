@@ -30,18 +30,36 @@ class MirrorMapTests(unittest.TestCase):
             rows[1]["url"],
             "https://gh-proxy.com/https://github.com/git/git/archive/refs/tags/v2.43.0.tar.gz")
 
-    def test_query_string_and_fragment_preserved(self):
+    def test_public_hf_download_flag_is_allowed(self):
         rows = ms.candidates_for(
-            "https://huggingface.co/a/b/resolve/main/c.json?download=true#frag")
+            "https://huggingface.co/a/b/resolve/main/c.json?download=true")
         self.assertEqual(
             rows[1]["url"],
-            "https://hf-mirror.com/a/b/resolve/main/c.json?download=true#frag")
+            "https://hf-mirror.com/a/b/resolve/main/c.json?download=true")
+
+    def test_signed_urls_and_non_file_routes_have_no_mirror_candidate(self):
+        for url in (
+            "https://github.com/a/b/releases/download/v1/c.bin?token=fixture",
+            "https://huggingface.co/a/b/resolve/main/c?download=true&signature=fixture",
+            "https://huggingface.co/a/b/resolve/main/c#fixture",
+            "https://objects.githubusercontent.com/fixture",
+            "https://github.com/a/b/settings",
+            "http://github.com/a/b/archive/latest.zip",
+        ):
+            with self.subTest(url=url):
+                self.assertEqual(len(ms.candidates_for(url)), 1)
+
+    def test_private_request_headers_disable_mirrors(self):
+        url = "https://huggingface.co/a/b/resolve/main/c"
+        for name in ("Authorization", "cookie", "X-Custom-Key"):
+            with self.subTest(name=name):
+                self.assertEqual(len(ms.candidates_for(url, {name: "fixture"})), 1)
+        self.assertEqual(len(ms.candidates_for(url, {"Referer": "https://example.test"})), 2)
 
     def test_unknown_domain_yields_only_direct(self):
         rows = ms.candidates_for("https://pan.example.com/file/abc")
         self.assertEqual(len(rows), 1)
         self.assertFalse(rows[0]["mirror"])
-        self.assertFalse(ms.has_mirror("https://pan.example.com/file/abc"))
 
     def test_candidates_capped_at_four(self):
         for url in ("https://huggingface.co/a/b/resolve/main/c",
@@ -110,6 +128,26 @@ class ProbeQualityTests(unittest.TestCase):
             def open(self, _req, timeout=None):
                 raise exc
         return Opener()
+
+    def test_html_response_is_not_recommended_even_when_origin_fails(self):
+        for content_type in ("text/html; charset=UTF-8", "application/xhtml+xml"):
+            with self.subTest(content_type=content_type):
+                response = self._fake_response(status=200)
+                response.headers["Content-Type"] = content_type
+                with patch.object(ms, "_opener", return_value=self._opener_returning(lambda: response)):
+                    result = ms.probe_quality("https://hf-mirror.com/a/b/resolve/main/c")
+                self.assertFalse(result["ok"])
+                self.assertIsNone(ms.recommend([{"mirror": False, "ok": False},
+                                                {"mirror": True, **result}]))
+
+    def test_html_returned_only_for_large_range_also_disqualifies_mirror(self):
+        html = self._fake_response(status=200)
+        html.headers["Content-Type"] = "text/html"
+        responses = iter((self._fake_response(), html))
+        opener = self._opener_returning(lambda: next(responses))
+        with patch.object(ms, "_opener", return_value=opener):
+            result = ms.probe_quality("https://hf-mirror.com/a/b/resolve/main/c")
+        self.assertFalse(result["ok"])
 
     def test_direct_candidate_bypasses_env_proxy(self):
         """直连测速必须用空代理表，绕过环境变量。"""

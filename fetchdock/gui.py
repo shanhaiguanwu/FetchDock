@@ -20,9 +20,11 @@ import re
 import subprocess
 import time
 import threading
+import urllib.parse
 import urllib.request
 import sys
 from concurrent.futures import Future
+from contextlib import nullcontext
 from pathlib import Path
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
@@ -265,13 +267,15 @@ class DownloaderApp(tk.Tk):
         self._update_busy = False
         self._pending_update = None
         # 镜像测速：探测失败后由后台线程测速，主线程只负责弹窗
-        self._mirror_queue = queue.Queue()   # (task, rows, best) 待弹窗的测速结果
+        self._mirror_queue = queue.Queue()
         self._mirror_prompted = set()        # id(task)，每个任务只弹一次
+        self._mirror_dialog = None
         self._mirror_measuring = False       # 手动测速进行中
         self._mirror_result = None           # 最近一次手动测速结果（由 _cfg 恢复）
         self._extension_version = json.loads((APP_ROOT / "browser_ext" / "manifest.json").read_text(encoding="utf-8"))["version"]
 
         self._cfg = load_config()
+        self._mirror_auto = bool(self._cfg.get("mirror_autotest", True))
         saved = self._cfg.get("mirror_last_result")
         self._mirror_result = saved if isinstance(saved, dict) else None
         saved_theme = self._cfg.get("theme")
@@ -1746,6 +1750,8 @@ class DownloaderApp(tk.Tk):
                     task.reject_webpage = record.get("reject_webpage") is True
                     if record.get("pending_url"):
                         task.replace_url(record["pending_url"])
+                    if record.get("pending_mirror_url") and record["pending_mirror_url"] != url:
+                        task.switch_source(record["pending_mirror_url"])
                 # 新建对象没有工作线程；标为暂停，让 resume() 重建工作线程。
                 task.state = "paused"
                 task.total = record.get("total")
@@ -1803,30 +1809,35 @@ class DownloaderApp(tk.Tk):
         """只保存可继续的任务；已完成或明确取消的任务不在下次启动时恢复。"""
         records = []
         for task in self.tasks:
-            if task.state in ("done", "cancelled"):
-                continue
-            options = self.task_options.get(id(task), {})
-            rec = {
-                "url": task.url,
-                "output_dir": task.output_dir,
-                "kind": options.get("kind", detect_kind(task.url)),
-                "threads": getattr(task, "threads", getattr(task, "max_workers", 8)),
-                "rate": options.get("rate", 0),
-                "proxy": options.get("proxy", ""),
-                "filename": task.filename or "",
-                "total": getattr(task, "total", getattr(task, "_total", None)),
-            }
-            extra = getattr(task, "extra_headers", None)
-            if extra:
-                rec["extra_headers"] = dict(extra)
-            if isinstance(task, DownloadTask):
-                rec["threads"] = task.thread_limit
-                if task.reject_webpage:
-                    rec["reject_webpage"] = True
-                if task.source_url:
-                    rec["source_url"] = task.source_url
-                if task._pending_url:
-                    rec["pending_url"] = task._pending_url
+            is_http = isinstance(task, DownloadTask)
+            # HTTP 换源同时修改地址和请求头，保存时必须读取同一份状态。
+            with task._lock if is_http else nullcontext():
+                if task.state in ("done", "cancelled"):
+                    continue
+                options = self.task_options.get(id(task), {})
+                rec = {
+                    "url": task.url,
+                    "output_dir": task.output_dir,
+                    "kind": options.get("kind", detect_kind(task.url)),
+                    "threads": getattr(task, "threads", getattr(task, "max_workers", 8)),
+                    "rate": options.get("rate", 0),
+                    "proxy": options.get("proxy", ""),
+                    "filename": task.filename or "",
+                    "total": getattr(task, "total", getattr(task, "_total", None)),
+                }
+                extra = getattr(task, "extra_headers", None)
+                if extra:
+                    rec["extra_headers"] = dict(extra)
+                if is_http:
+                    rec["threads"] = task.thread_limit
+                    if task.reject_webpage:
+                        rec["reject_webpage"] = True
+                    if task.source_url:
+                        rec["source_url"] = task.source_url
+                    if task._pending_url:
+                        rec["pending_url"] = task._pending_url
+                    if task._pending_mirror_url:
+                        rec["pending_mirror_url"] = task._pending_mirror_url
             records.append(rec)
         save_tasks(records)
 
@@ -2560,10 +2571,7 @@ class DownloaderApp(tk.Tk):
             return True                  # 读不到就按默认开启，不阻断下载
 
     def _current_proxy(self):
-        """读取代理框；界面未建好或读不到时按无代理处理。
-
-        同样绕过 tk.Tk.__getattr__：本方法会在下载线程里被调用。
-        """
+        """读取手动测速使用的代理设置。"""
         var = self.__dict__.get("proxy_var")
         if var is None:
             return None
@@ -2574,23 +2582,21 @@ class DownloaderApp(tk.Tk):
 
     def _on_probe_failed(self, task, exc):
         """探测失败钩子（下载线程调用）：后台测速，结果投递给主线程弹窗。"""
-        if not self._auto_mirror_enabled():
+        if not self._mirror_auto or id(task) in self._mirror_prompted:
             return
-        if id(task) in self._mirror_prompted:
-            return
-        if not mirror_source.has_mirror(task.url):
+        attempt = (task._worker, task.url)
+        targets = mirror_source.candidates_for(task.source_url or task.url, task.extra_headers)
+        if len(targets) < 2:
             return                        # 无镜像候选：不测速、不弹窗
         self._mirror_prompted.add(id(task))
-        proxy = self._current_proxy()
-        url = task.url
+        proxy = task.proxy
 
         def work():
             try:
-                rows = mirror_source.measure_all(
-                    mirror_source.candidates_for(url), proxy=proxy)
+                rows = mirror_source.measure_all(targets, proxy=proxy)
                 best = mirror_source.recommend(rows)
                 if best:
-                    self._mirror_queue.put((task, rows, best))
+                    self._mirror_queue.put((task, attempt, rows, best))
             except Exception as err:      # 测速异常静默忽略，不影响下载
                 self._enqueue_log("镜像测速失败：%s" % err)
 
@@ -2598,20 +2604,26 @@ class DownloaderApp(tk.Tk):
 
     def _handle_mirror_prompts(self):
         """主线程消费测速结果并弹窗（一次只弹一个，避免窗口叠加）。"""
+        if self._mirror_dialog is not None:
+            return
         try:
-            task, rows, best = self._mirror_queue.get_nowait()
+            task, attempt, rows, best = self._mirror_queue.get_nowait()
         except queue.Empty:
             return
-        if task not in self.tasks or task.state not in ("error", "expired"):
-            return                        # 任务已取消或已恢复：丢弃结果
-        self._prompt_mirror(task, rows, best)
+        if self._can_switch_mirror(task, attempt):
+            self._prompt_mirror(task, rows, best)
+
+    def _can_switch_mirror(self, task, attempt):
+        return (task in self.tasks and task.state in ("error", "expired")
+                and (task._worker, task.url) == attempt)
 
     def _prompt_mirror(self, task, rows, best):
         """弹窗展示测速结果，让用户选择镜像或直连。"""
-        label = task.filename or os.path.basename(task.url) or task.url
-        dropped = task.downloaded_total()
+        label = task.filename or os.path.basename(urllib.parse.urlsplit(task.url).path) or "下载任务"
+        attempt = (task._worker, task.url)
+        dropped = task.checkpoint_bytes()
         lines = ["任务「%s」探测失败：" % label,
-                 redact_log(task.error or "原因未知"), "", "已对以下来源测速：", ""]
+                 redact_log(task.error or "原因未知", task.extra_headers), "", "已对以下来源测速：", ""]
         for row in rows:
             if row.get("ok"):
                 lines.append("  %-16s 连通   %4d ms   %s/s%s" % (
@@ -2625,16 +2637,22 @@ class DownloaderApp(tk.Tk):
         if dropped > 0:
             lines.append("换源说明：换到镜像后将从头下载，已下载的 %s 将被丢弃。"
                          % human_size(dropped))
+        elif task._has_parts():
+            lines.append("换源说明：换到镜像后将从头下载，已有断点文件会被清除，字节数未知。")
         else:
             lines.append("换源说明：当前尚无已下载内容，换源无损失。")
         lines.append("镜像文件可能比原站旧（镜像同步有延迟）。")
-        choice = self._ask_mirror_choice("\n".join(lines))
-        if choice == "mirror" and task in self.tasks:
-            self._switch_to_mirror(task, best["url"], dropped)
 
-    def _ask_mirror_choice(self, text):
-        """三选一弹窗：返回 'mirror' / 'direct' / 'cancel'。可被测试替换。"""
+        def choose(choice):
+            if choice == "mirror" and self._can_switch_mirror(task, attempt):
+                self._switch_to_mirror(task, best["url"])
+
+        self._ask_mirror_choice("\n".join(lines), choose)
+
+    def _ask_mirror_choice(self, text, choose):
+        """弹窗使用回调，保持队列与浏览器桥接的定时处理。"""
         dialog = tk.Toplevel(self)
+        self._mirror_dialog = dialog
         dialog.title("网络质量检测")
         dialog.transient(self)
         dialog.configure(bg=self._bg)
@@ -2642,13 +2660,16 @@ class DownloaderApp(tk.Tk):
         frame = ttk.Frame(dialog, padding=(18, 14))
         frame.pack(fill="both", expand=True)
         ttk.Label(frame, text=text, wraplength=520, justify="left").pack(anchor="w")
-        result = {"choice": "cancel"}
         box = ttk.Frame(frame)
         box.pack(fill="x", pady=(14, 0))
 
         def pick(value):
-            result["choice"] = value
             dialog.destroy()
+            choose(value)
+
+        def closed(event):
+            if event.widget is dialog:
+                self._mirror_dialog = None
 
         ttk.Button(box, text="使用镜像（重下）", style="Primary.TButton",
                    command=lambda: pick("mirror")).pack(side="right")
@@ -2657,27 +2678,19 @@ class DownloaderApp(tk.Tk):
         ttk.Button(box, text="取消",
                    command=lambda: pick("cancel")).pack(side="right", padx=(0, 8))
         dialog.protocol("WM_DELETE_WINDOW", lambda: pick("cancel"))
-        try:
-            dialog.grab_set()
-        except tk.TclError:
-            pass
-        self.wait_window(dialog)
-        return result["choice"]
+        dialog.bind("<Destroy>", closed)
 
-    def _switch_to_mirror(self, task, url, dropped):
-        """换源并（受并行上限约束地）重新下载。"""
+    def _switch_to_mirror(self, task, url):
+        """将待校验的换源请求交给普通队列调度。"""
         try:
             task.switch_source(url)
         except (ValueError, RuntimeError) as exc:
             messagebox.showerror("无法换源", str(exc), parent=self)
             return
-        self._log("用户选择使用镜像 %s，已丢弃 %s" % (url, human_size(dropped)))
-        if self._running_count() >= self.max_concurrent:
-            task.state = "queued"
-            self._log("并行任务已达上限（%d），该任务将排队等待。" % self.max_concurrent)
-        else:
-            task.start()
+        self._log("已选择镜像，将在校验通过后重新下载：%s" % redact_log(url))
+        task.state = "queued"
         self._save_pending_tasks()
+        self._try_start_queued()
 
     # -------------------- 手动测速与结果展示 --------------------
 
@@ -2955,6 +2968,7 @@ class DownloaderApp(tk.Tk):
 
     def _save_settings(self):
         """保存界面设置（目录/线程/限速/代理/并行上限），下次启动自动恢复。"""
+        self._mirror_auto = self._auto_mirror_enabled()
         save_config({
             **{key: self._cfg[key] for key in ("rpc_origin", "rpc_secret") if key in self._cfg},
             "theme": self.theme_mode,
@@ -2966,7 +2980,7 @@ class DownloaderApp(tk.Tk):
             "refresh_cmd": self.refresh_cmd_var.get().strip(),
             "browser_bridge": bool(self.bridge_var.get()),
             "tls_impersonate": bool(self.tls_var.get()),
-            "mirror_autotest": self._auto_mirror_enabled(),
+            "mirror_autotest": self._mirror_auto,
             "mirror_last_result": self._mirror_result,
             "bridge_port": (self.bridge.port if self.bridge
                             else self._cfg.get("bridge_port")),

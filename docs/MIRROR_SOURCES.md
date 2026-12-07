@@ -9,14 +9,14 @@
 
 ## 一、可用于「任意文件 URL」的镜像（映射表候选）
 
-只有这一类能直接替换用户给的具体下载地址。`mirror_source.MIRROR_MAP` 收录前三行。
+只有这一类能直接替换用户给的具体下载地址。`mirror_source.MIRROR_MAP` 收录前三行，
+并限制为已知的公开文件路径。GitHub 和 Hugging Face 跳转生成的 CDN 地址使用保存的原始入口。
 
 | 原站 | 镜像入口 | 实测 | 变换方式 |
 | --- | --- | --- | --- |
 | `huggingface.co` | `https://hf-mirror.com` | 200，真实文件下载成功 | 替换主机名 |
 | `github.com` | `https://gh-proxy.com` | 200，完整拉取 10.9 MB / 3.49 s | 前缀：`https://gh-proxy.com/<原URL>` |
 | `raw.githubusercontent.com` | `https://gh-proxy.com` | 同上 | 前缀 |
-| `objects.githubusercontent.com` | `https://gh-proxy.com` | 同上 | 前缀 |
 | `github.com`（备选） | `https://ghfast.top` | 200，7.4 MB / 15.0 s，偏慢 | 前缀 |
 | `registry.npmjs.org` | `https://registry.npmmirror.com` | 200 | 替换主机名 |
 

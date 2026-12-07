@@ -33,7 +33,7 @@ import urllib.error
 import ipaddress
 from collections import deque
 from .transfer import redact_log
-from . import tls_backend
+from . import mirror_source, tls_backend
 
 # ---------------------------------------------------------------------------
 # 常量
@@ -387,6 +387,7 @@ class DownloadTask:
         self.source_url = hf_source_url(source_url or url) or source_url
         self.url = hf_source_url(url) or url
         self._pending_url = None
+        self._pending_mirror_url = None
         self.output_dir = output_dir
         self.threads = max(MIN_THREADS, min(int(threads), MAX_THREADS))
         self._thread_limit_override = None
@@ -457,10 +458,10 @@ class DownloadTask:
         os.makedirs(self.output_dir, exist_ok=True)
         previous = self._worker
         if previous is not None and previous.is_alive():
-            if not self._pending_url:
+            if not (self._pending_url or self._pending_mirror_url):
                 return
             self._cancel_evt.set()
-            self._pause_evt.set()
+        self._pause_evt.set()
         self._set_state("probing")
 
         def run():
@@ -479,29 +480,48 @@ class DownloadTask:
         """暂存候选地址；工作线程校验通过后才提交，不在 GUI 线程联网。"""
         if not valid_download_url(url):
             raise ValueError("请输入有效的 HTTP/HTTPS 下载地址")
+        self._pending_mirror_url = None
         self._pending_url = hf_source_url(url) or url
 
     def switch_source(self, url):
-        """换源重下：丢弃全部已下载内容后改用新地址。
-
-        与 replace_url 的区别：镜像源的 ETag 由镜像站自行生成，与原站必然不同，
-        按 ADR-0002 的身份规则无法续传；因此这里**主动清理**数据文件与元数据，
-        进度归零，而不是放宽 _check_identity() 的校验。
-
-        调用方（界面）必须先向用户说明将丢失的已下载字节数。
-        返回被丢弃的字节数。
-        """
+        """暂存用户确认的换源；下载线程校验镜像后才丢弃原断点。"""
         if not valid_download_url(url):
             raise ValueError("请输入有效的 HTTP/HTTPS 下载地址")
-        if self.state in ("running", "probing", "merging"):
-            raise RuntimeError("请先暂停或等待任务结束，再更换下载源")
-        dropped = self.downloaded_total()
+        if url in (self.url, self.source_url):
+            raise ValueError("镜像地址与原下载源相同")
+        if self.state not in ("idle", "error", "expired"):
+            raise RuntimeError("仅可为新任务或失败的任务更换下载源")
+        self._pending_url = None
+        self._pending_mirror_url = url
+
+    def checkpoint_bytes(self):
+        """换源时会丢弃的已知进度，含还未进入分段下载的恢复记录。"""
         with self._lock:
-            self._cleanup()
-            self._pending_url = None
-            self.url = url
-            self.source_url = None
-            # 身份与进度全部失效：镜像不是同一个文件，不能续传
+            return max(self._resume_bytes + self._downloaded, sum(self._segment_downloaded.values()))
+
+    def _adopt_mirror(self, url, source_url=None):
+        self.extra_headers.clear()
+        self.context = None
+        self.reject_webpage = True
+        self.source_url = source_url
+        self.url = url
+        self._pending_mirror_url = None
+
+    def _probe_mirror(self):
+        url = self._pending_mirror_url
+        try:
+            total, ranges, etag, cd, ctype, final_url = self._probe_url(url, mirror=True)
+        except Exception as exc:
+            if self._cancel_evt.is_set():
+                raise CancelledError() from exc
+            self._pending_mirror_url = None
+            raise IOError("镜像校验失败（已保留原地址和分片）：%s" % exc) from exc
+        self._pause_evt.wait()
+        dropped = self.checkpoint_bytes()
+        with self._lock:
+            if self._cancel_evt.is_set():
+                raise CancelledError()
+            self._cleanup(strict=True)
             self.total = None
             self._etag = None
             self._content_type = None
@@ -514,11 +534,10 @@ class DownloadTask:
             self._refresh_rounds = 0
             self._refresh_strikes = 0
             self._refresh_last_bytes = None
-        self.error = None
-        self._set_state("idle")
+            self._adopt_mirror(url)
         self._log("已切换下载源并清空已有分片（丢弃 %d 字节）: %s"
                   % (dropped, url))
-        return dropped
+        return total, ranges, infer_filename(url, cd), ctype, etag, final_url
 
     def pause(self):
         """暂停下载（保留分片与元数据，可继续）。"""
@@ -742,7 +761,7 @@ class DownloadTask:
             raise IOError(invalid)
         self._segments = segments
 
-    def _cleanup(self):
+    def _cleanup(self, *, strict=False):
         """删除数据文件、旧版分片、元数据与合并临时文件。"""
         if not self.final_path:
             return
@@ -751,8 +770,11 @@ class DownloadTask:
         for path in candidates:
             try:
                 os.remove(path)
-            except OSError:
+            except FileNotFoundError:
                 pass
+            except OSError:
+                if strict:
+                    raise
 
     # -------------------- 探测 --------------------
 
@@ -763,7 +785,7 @@ class DownloadTask:
                 continue
             headers[str(k)] = str(v)
 
-    def _probe_url(self, url):
+    def _probe_url(self, url, *, mirror=False):
         """
         探测任意 URL 的资源信息。
         :return: (total, accept_ranges, etag, content_disposition, content_type, final_url)
@@ -774,10 +796,13 @@ class DownloadTask:
             "Accept": "*/*",
             "Range": "bytes=0-0",       # 轻量探测：请求 1 字节验证 Range 支持
         }
-        self._merge_extra_headers(headers)
+        if mirror:
+            headers["Accept-Encoding"] = "identity"
+        else:
+            self._merge_extra_headers(headers)
         req = urllib.request.Request(url, headers=headers)
         try:
-            resp = http_open(req, proxy=self.proxy, context=self.context)
+            resp = http_open(req, proxy=self.proxy, context=None if mirror else self.context)
         except urllib.error.HTTPError as exc:
             # 403/429/503 可能是反爬拦截页而非真实错误：读一点正文再判断
             body = b""
@@ -800,6 +825,8 @@ class DownloadTask:
             status = getattr(resp, "status", 200)
             cd = resp.headers.get("Content-Disposition")
             ctype = resp.headers.get("Content-Type", "")
+            if mirror and not mirror_source.is_file_response(status, ctype):
+                raise IOError("镜像未返回可下载的文件")
             etag = resp.headers.get("ETag")
             cr = resp.headers.get("Content-Range")
             if status == 206:
@@ -838,10 +865,6 @@ class DownloadTask:
         if hook is None or self._cancel_evt.is_set():
             return
         try:
-            from . import mirror_source
-        except Exception:
-            return
-        try:
             if not mirror_source.is_connection_failure(exc):
                 return
             hook(self, exc)
@@ -862,7 +885,14 @@ class DownloadTask:
         try:
             if self.filename:
                 self.final_path = os.path.join(self.output_dir, self.filename)
-                self._restore_resume_identity(self._load_meta())
+                meta = self._load_meta()
+                self._restore_resume_identity(meta)
+                # 断点可能已写入镜像地址，而队列尚未保存换源结果。
+                if (self._pending_mirror_url and meta and self._has_parts()
+                        and valid_download_url(meta.get("url"))
+                        and self._pending_mirror_url in (meta["url"], meta.get("source_url"))):
+                    with self._lock:
+                        self._adopt_mirror(meta["url"], meta.get("source_url"))
             if self._pending_url:
                 candidate, self._pending_url = self._pending_url, None
                 ok, why = self._validate_new_url(candidate)
@@ -872,6 +902,9 @@ class DownloadTask:
                 self.source_url = hf_source_url(candidate) or self.source_url
             # 探测；若链接已过期且配置了续链方式，自动换新地址后重探
             while True:
+                if self._pending_mirror_url:
+                    total, accept_ranges, filename, ctype, etag, final_url = self._probe_mirror()
+                    break
                 try:
                     total, accept_ranges, filename, ctype, etag, final_url = self._probe()
                     break
@@ -894,8 +927,7 @@ class DownloadTask:
                 self._set_expired("HF 返回了网页而不是文件，请检查来源地址和登录权限；已有分片已保留")
                 return
             pure_url = self.url.split("?", 1)[0].split("#", 1)[0].lower()
-            mime = ctype.split(";", 1)[0].strip().lower()
-            if (self.reject_webpage and mime in ("text/html", "application/xhtml+xml") and
+            if (self.reject_webpage and mirror_source.is_html_response(ctype) and
                     not pure_url.endswith((".html", ".htm", ".xhtml", ".shtml"))):
                 raise IOError("链接返回了网页。若要保存网页，请关闭扩展的「安全检查」后重新提交。")
             if not self.filename:
@@ -1369,6 +1401,10 @@ class DownloadTask:
             raise
         status = getattr(resp, "status", 200)
         try:
+            ctype = resp.headers.get("Content-Type", "")
+            if (self.reject_webpage and mirror_source.is_html_response(ctype)
+                    and not mirror_source.is_html_response(self._content_type or "")):
+                raise UrlExpiredError("服务器返回了网页而不是文件内容（链接可能已过期）")
             etag = resp.headers.get("ETag")
             if (self._etag and etag and self._etag != etag
                     and not self._etag.startswith("W/") and not etag.startswith("W/")):

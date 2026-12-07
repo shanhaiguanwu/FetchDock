@@ -4,7 +4,10 @@
 不真正拉起 tkinter 窗口。
 """
 import queue
+import tempfile
 import unittest
+from contextlib import contextmanager
+from pathlib import Path
 from unittest.mock import patch
 
 from fetchdock import mirror_source as ms
@@ -19,16 +22,19 @@ def _bare_app(**attrs):
     app.tasks = []
     app._mirror_queue = queue.Queue()
     app._mirror_prompted = set()
+    app._mirror_dialog = None
     app._mirror_measuring = False
     app._mirror_result = None
     app.max_concurrent = 3
+    app._queue_drag_point = None
+    app._removed_http_tasks = []
     app._log = lambda *_: None
     app._save_pending_tasks = lambda: None
     app._save_settings = lambda: None
     app._enqueue_log = lambda *_: None
-    app._running_count = lambda: 0
     for key, value in attrs.items():
         setattr(app, key, value)
+    app._mirror_auto = app._auto_mirror_enabled()
     return app
 
 
@@ -95,10 +101,37 @@ class ProbeFailedHookTests(unittest.TestCase):
                 import time
                 time.sleep(0.02)
         self.assertEqual(app._mirror_queue.qsize(), 1)
-        queued_task, queued_rows, best = app._mirror_queue.get_nowait()
+        queued_task, _, queued_rows, best = app._mirror_queue.get_nowait()
         self.assertIs(queued_task, task)
         self.assertEqual(len(queued_rows), 2)
         self.assertTrue(best["mirror"])
+
+    def test_hook_never_starts_network_work_for_signed_or_authenticated_task(self):
+        for url, headers in (
+            ("https://github.com/a/b/releases/download/v1/c.bin?signature=fixture", {}),
+            ("https://huggingface.co/a/b/resolve/main/c", {"Cookie": "session=fixture"}),
+        ):
+            with self.subTest(url=url):
+                app = _bare_app()
+                task = _task(url=url)
+                task.extra_headers.update(headers)
+                with patch("fetchdock.gui.threading.Thread") as worker:
+                    app._on_probe_failed(task, TimeoutError("x"))
+                worker.assert_not_called()
+
+    def test_redirected_task_uses_saved_public_entry_without_cdn_signature(self):
+        for original in ("https://github.com/a/b/releases/download/v1/c.bin",
+                         "https://huggingface.co/a/b/resolve/main/c?download=true"):
+            with self.subTest(original=original):
+                app = _bare_app()
+                task = _task(url="https://cdn.example.test/file?signature=fixture")
+                task.source_url = original
+                candidates = ms.candidates_for(original)
+                rows = [dict(candidates[0], ok=False), dict(candidates[1], ok=True)]
+                with patch.object(ms, "measure_all", return_value=rows) as measure:
+                    app._on_probe_failed(task, TimeoutError("x"))
+                    self.assertIs(app._mirror_queue.get(timeout=2)[0], task)
+                measure.assert_called_once_with(candidates, proxy=None)
 
     def test_hook_does_not_queue_when_no_better_option(self):
         """镜像不比直连快：不弹窗。"""
@@ -142,7 +175,7 @@ class MirrorPromptTests(unittest.TestCase):
         app.tasks = [task]
         rows = [{"name": "hf-mirror.com", "mirror": True, "ok": True,
                  "speed": 9.0, "ttfb_ms": 100, "url": "https://hf-mirror.com/x"}]
-        app._mirror_queue.put((task, rows, rows[0]))
+        app._mirror_queue.put((task, (task._worker, task.url), rows, rows[0]))
         seen = []
         app._prompt_mirror = lambda *a: seen.append(a)
         app._handle_mirror_prompts()
@@ -152,7 +185,7 @@ class MirrorPromptTests(unittest.TestCase):
         app = _bare_app()
         task = _task()
         rows = [{"name": "m", "mirror": True, "ok": True, "speed": 9.0, "url": "u"}]
-        app._mirror_queue.put((task, rows, rows[0]))
+        app._mirror_queue.put((task, (task._worker, task.url), rows, rows[0]))
         seen = []
         app._prompt_mirror = lambda *a: seen.append(a)
         app._handle_mirror_prompts()          # task 不在 app.tasks 中
@@ -163,7 +196,7 @@ class MirrorPromptTests(unittest.TestCase):
         task = _task(state="running")
         app.tasks = [task]
         rows = [{"name": "m", "mirror": True, "ok": True, "speed": 9.0, "url": "u"}]
-        app._mirror_queue.put((task, rows, rows[0]))
+        app._mirror_queue.put((task, (task._worker, task.url), rows, rows[0]))
         seen = []
         app._prompt_mirror = lambda *a: seen.append(a)
         app._handle_mirror_prompts()
@@ -179,7 +212,7 @@ class MirrorPromptTests(unittest.TestCase):
         rows = [{"name": "hf-mirror.com", "mirror": True, "ok": True,
                  "speed": 9.0, "ttfb_ms": 100,
                  "url": "https://hf-mirror.com/a/b/resolve/main/c"}]
-        app._ask_mirror_choice = lambda _text: "direct"
+        app._ask_mirror_choice = lambda _text, choose: choose("direct")
         switched = []
         app._switch_to_mirror = lambda *a: switched.append(a)
         app._prompt_mirror(task, rows, rows[0])
@@ -193,7 +226,7 @@ class MirrorPromptTests(unittest.TestCase):
         app.tasks = [task]
         rows = [{"name": "m", "mirror": True, "ok": True, "speed": 9.0,
                  "ttfb_ms": 100, "url": "https://hf-mirror.com/x"}]
-        app._ask_mirror_choice = lambda _text: "cancel"
+        app._ask_mirror_choice = lambda _text, choose: choose("cancel")
         switched = []
         app._switch_to_mirror = lambda *a: switched.append(a)
         app._prompt_mirror(task, rows, rows[0])
@@ -206,7 +239,7 @@ class MirrorPromptTests(unittest.TestCase):
         best = {"name": "hf-mirror.com", "mirror": True, "ok": True,
                 "speed": 9.0, "ttfb_ms": 100,
                 "url": "https://hf-mirror.com/a/b/resolve/main/c"}
-        app._ask_mirror_choice = lambda _text: "mirror"
+        app._ask_mirror_choice = lambda _text, choose: choose("mirror")
         switched = []
         app._switch_to_mirror = lambda *a: switched.append(a)
         app._prompt_mirror(task, [best], best)
@@ -223,9 +256,8 @@ class MirrorPromptTests(unittest.TestCase):
                 "url": "https://hf-mirror.com/a/b/resolve/main/c"}
         captured = {}
 
-        def fake_ask(text):
+        def fake_ask(text, _choose):
             captured["text"] = text
-            return "cancel"
 
         app._ask_mirror_choice = fake_ask
         app._prompt_mirror(task, [best], best)
@@ -240,7 +272,7 @@ class MirrorPromptTests(unittest.TestCase):
                 "speed": 9.0, "ttfb_ms": 100,
                 "url": "https://hf-mirror.com/a/b/resolve/main/c"}
         captured = {}
-        app._ask_mirror_choice = lambda text: captured.setdefault("text", text) and "cancel"
+        app._ask_mirror_choice = lambda text, _choose: captured.setdefault("text", text)
         app._prompt_mirror(task, [best], best)
         self.assertIn("推荐", captured["text"])
 
@@ -254,29 +286,56 @@ class MirrorPromptTests(unittest.TestCase):
                 "ttfb_ms": 100, "url": "https://hf-mirror.com/x"}
         captured = {}
 
-        def fake_ask(text):
+        def fake_ask(text, _choose):
             captured["text"] = text
-            return "cancel"
 
         app._ask_mirror_choice = fake_ask
         app._prompt_mirror(task, [best], best)
         self.assertNotIn("secret", captured["text"])
         self.assertNotIn("token=abc", captured["text"])
 
+    def test_restarted_task_ignores_stale_mirror_choice(self):
+        app = _bare_app()
+        task = _task()
+        app.tasks = [task]
+        best = {"name": "m", "mirror": True, "ok": True, "url": "https://hf-mirror.com/x"}
+        callbacks = []
+        app._ask_mirror_choice = lambda _text, choose: callbacks.append(choose)
+        with patch.object(app, "_switch_to_mirror") as switch:
+            app._prompt_mirror(task, [best], best)
+            task._worker = object()
+            callbacks[0]("mirror")
+        switch.assert_not_called()
+
+    def test_prompt_does_not_promise_no_loss_for_unmeasured_checkpoint(self):
+        with tempfile.TemporaryDirectory() as directory:
+            app = _bare_app()
+            task = _task()
+            task.output_dir = directory
+            task.final_path = str(Path(directory) / task.filename)
+            Path(task._data_path()).write_bytes(b"fixture")
+            app.tasks = [task]
+            best = {"name": "m", "mirror": True, "ok": True, "url": "https://hf-mirror.com/x"}
+            with patch.object(app, "_ask_mirror_choice") as ask:
+                app._prompt_mirror(task, [best], best)
+            text = ask.call_args.args[0]
+            self.assertIn("字节数未知", text)
+            self.assertNotIn("无损失", text)
+
 
 class SwitchToMirrorTests(unittest.TestCase):
     """确认换源后的行为。"""
 
-    def test_switch_clears_progress_and_restarts(self):
+    def test_switch_queues_validation_and_preserves_progress_until_download_starts(self):
         app = _bare_app()
         task = _task()
         app.tasks = [task]
         task._downloaded = 4096
         started = []
         task.start = lambda: started.append(True)
-        app._switch_to_mirror(task, "https://hf-mirror.com/a/b/resolve/main/c", 4096)
-        self.assertEqual(task.url, "https://hf-mirror.com/a/b/resolve/main/c")
-        self.assertEqual(task.downloaded_total(), 0)
+        app._switch_to_mirror(task, "https://hf-mirror.com/a/b/resolve/main/c")
+        self.assertEqual(task._pending_mirror_url, "https://hf-mirror.com/a/b/resolve/main/c")
+        self.assertEqual(task.downloaded_total(), 4096)
         self.assertEqual(started, [True])
 
     def test_switch_queues_when_at_limit(self):
@@ -286,7 +345,7 @@ class SwitchToMirrorTests(unittest.TestCase):
         app.tasks = [task]
         started = []
         task.start = lambda: started.append(True)
-        app._switch_to_mirror(task, "https://hf-mirror.com/a/b/resolve/main/c", 0)
+        app._switch_to_mirror(task, "https://hf-mirror.com/a/b/resolve/main/c")
         self.assertEqual(task.state, "queued")
         self.assertEqual(started, [])
 
@@ -296,8 +355,25 @@ class SwitchToMirrorTests(unittest.TestCase):
         app.tasks = [task]
         with patch.object(app, "_switch_to_mirror", wraps=app._switch_to_mirror), \
                 patch("fetchdock.gui.messagebox.showerror") as show:
-            app._switch_to_mirror(task, "not a url", 0)
+            app._switch_to_mirror(task, "not a url")
         show.assert_called_once()
+
+    def test_switch_waits_for_drag_and_keeps_queue_order(self):
+        waiting = _task(state="queued")
+        failed = _task()
+        app = _bare_app(tasks=[waiting, failed], _queue_drag_point=(20, 20), max_concurrent=1)
+        started = []
+        waiting.start = lambda: started.append("earlier")
+        failed.start = lambda: started.append("mirror")
+        app._switch_to_mirror(failed, "https://hf-mirror.com/a/b/resolve/main/c")
+        self.assertEqual(started, [])
+        app._queue_drag_point = None
+        app._try_start_queued()
+        self.assertEqual(started, ["earlier"])
+        self.assertEqual(failed.state, "queued")
+        waiting.state = "done"
+        app._try_start_queued()
+        self.assertEqual(started, ["earlier", "mirror"])
 
 
 class ManualSpeedTestTests(unittest.TestCase):
@@ -406,11 +482,10 @@ class GuiStartupTests(unittest.TestCase):
     而用 object.__new__ 构造的测试无法发现这类顺序错误。
     """
 
-    def _launch(self, cfg):
-        """真实构造应用。CONFIG_PATH 是模块级常量，必须直接 patch 它。"""
+    @contextmanager
+    def _app(self, cfg):
+        """真实构造应用并隔离设置、任务和浏览器桥接。"""
         import json
-        import tempfile
-        from pathlib import Path
 
         from fetchdock import gui as gui_module
 
@@ -423,13 +498,16 @@ class GuiStartupTests(unittest.TestCase):
                     patch.object(gui_module, "APP_DATA_DIR", directory), \
                     patch.object(DownloaderApp, "_start_bridge", lambda self: None), \
                     patch.object(DownloaderApp, "_restore_tasks", lambda self: None), \
-                    patch.object(DownloaderApp, "_auto_update", lambda self: None), \
-                    patch.object(DownloaderApp, "after", lambda self, *a, **k: None):
+                    patch.object(DownloaderApp, "_auto_update", lambda self: None):
                 app = DownloaderApp()
                 try:
-                    return app
+                    yield app
                 finally:
                     app.destroy()
+
+    def _launch(self, cfg):
+        with patch.object(DownloaderApp, "after", lambda self, *a, **k: None), self._app(cfg) as app:
+            return app
 
     def test_startup_without_saved_settings(self):
         app = self._launch({"dir": ".", "proxy": "direct", "threads": 3})
@@ -458,6 +536,30 @@ class GuiStartupTests(unittest.TestCase):
         app = self._launch({"dir": ".", "proxy": "direct", "threads": 3})
         self.assertIn("mirror", app._settings_pages)
         self.assertEqual(app._settings_nav_titles["mirror"], "镜像测速")
+
+    def test_bridge_and_queue_continue_while_mirror_dialog_is_open(self):
+        with self._app({"dir": ".", "proxy": "direct", "max_tasks": 2}) as app:
+            failed, waiting = _task(), _task(state="queued")
+            app.tasks = [failed, waiting]
+            best = {"name": "m", "mirror": True, "ok": True, "url": "https://hf-mirror.com/x"}
+            app._mirror_queue.put((failed, (failed._worker, failed.url), [best], best))
+            observed = []
+            with patch.object(app, "_process_bridge_queue", wraps=app._process_bridge_queue) as bridge, \
+                    patch.object(waiting, "start") as start:
+                def finish():
+                    dialogs = [child for child in app.winfo_children()
+                               if child.winfo_class() == "Toplevel" and child.title() == "网络质量检测"]
+                    observed.append((bool(dialogs), bridge.call_count, start.call_count))
+                    for dialog in dialogs:
+                        dialog.destroy()
+                    app.quit()
+
+                app.after(700, finish)
+                app.mainloop()
+            dialog_open, ticks, starts = observed[0]
+            self.assertTrue(dialog_open)
+            self.assertGreaterEqual(ticks, 2)
+            self.assertEqual(starts, 1)
 
 
 if __name__ == "__main__":
