@@ -33,6 +33,11 @@
     <div class="selection-actions">
       <button id="sel-all" class="btn">全选当前列表</button>
       <button id="sel-none" class="btn">清空选择</button>
+      <select id="send-location" aria-label="本次下载保存位置" hidden>
+        <option value="">保存位置：跟随设置</option>
+        <option value="default">使用默认目录</option>
+        <option value="ask">为本次选择目录</option>
+      </select>
       <button id="send" class="btn primary" disabled>发送到 FetchDock</button>
     </div>
   </div>

@@ -144,8 +144,17 @@ def _configure_theme(style, root, bg, fg):
     style.layout("Icon.TButton", [
         ("Button.padding", {"sticky": "nsew", "children": [
             ("Button.label", {"sticky": "nsew"})]})])
-    style.configure("Icon.TButton", padding=0, borderwidth=0)
+    style.configure("Icon.TButton", padding=(5, 4), borderwidth=0)
     style.map("Icon.TButton", background=[("active", bg), ("pressed", bg)])
+
+    browse_hover = shape(4, fg, fg)
+    element("Browse.Button.border", shape(4, bg, bg), ("pressed", browse_hover),
+            ("active", browse_hover), ("focus", shape(4, bg, fg)), border=4, padding=0)
+    style.layout("Browse.TButton", [
+        ("Browse.Button.border", {"sticky": "nsew", "children": [
+            ("Button.padding", {"sticky": "nsew", "children": [
+                ("Button.label", {"sticky": "nsew"})]})]})])
+    style.configure("Browse.TButton", padding=(5, 0))
 
     for name in ("TEntry", "TSpinbox"):
         style.configure(name, padding=(8, 6), fieldbackground=bg, arrowsize=13,
@@ -153,7 +162,7 @@ def _configure_theme(style, root, bg, fg):
         style.map(name, fieldbackground=[("readonly", bg), ("disabled", bg)],
                   foreground=[("disabled", fg)], background=[("active", bg), ("pressed", bg)],
                   arrowcolor=[("active", fg), ("pressed", fg)])
-    style.configure("Path.TEntry", padding=(8, 6, 28, 6))
+    style.configure("Path.TEntry", padding=(8, 6, 38, 6))
 
     check_size = round(15 * scale)
     unchecked = shape(4, bg, fg, size=(check_size, check_size))

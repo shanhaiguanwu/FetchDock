@@ -18,11 +18,22 @@
   <p>安装包版由桌面程序统一更新。首次升级到 2.0.2 请重新加载一次扩展；以后本地文件和桌面端版本一致时，扩展会自动重载。已有网页可能仍需刷新。</p>
 
   <div class="opt">
+    <label class="destination" for="save-location">
+      <b>下载保存位置</b>
+      <select id="save-location" aria-describedby="save-location-note" disabled>
+        <option value="default">使用下载器默认目录</option>
+        <option value="ask">每次选择目录</option>
+      </select>
+    </label>
+    <p class="desc" id="save-location-note">逐次选择会打开 FetchDock 的文件夹对话框。批量发送时，同一批文件共用所选目录。</p>
+  </div>
+
+  <div class="opt">
     <label>
       <input type="checkbox" id="capture-downloads" disabled>
       <span>
         <b>自动接管浏览器下载</b><br>
-        <span class="desc">将可直接下载的压缩包、模型、文档和媒体保存到 FetchDock 的下载目录。桌面端无法接收时由浏览器继续。</span>
+        <span class="desc">将可直接下载的压缩包、模型、文档和媒体交给 FetchDock，并使用上面的保存位置设置。桌面端无法接收时由浏览器继续。</span>
       </span>
     </label>
     <span id="capture-status" role="status"></span>
@@ -47,8 +58,7 @@
       <span>
         <b>对「下载此链接」做安全检查</b><br>
         <span class="desc">
-          右键下载单个链接时，先让下载器看一眼：如果它其实是个普通网页（不是文件），
-          会提示并跳过，避免误把网页当文件下载。关闭后一律直接交给下载器。
+          下载器在探测链接时会识别普通网页，并在队列中提示。关闭后也可以保存网页。
         </span>
       </span>
       <span id="saved">已保存 ✓</span>

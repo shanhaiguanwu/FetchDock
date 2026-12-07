@@ -95,6 +95,23 @@ def check_refresh(app, output_dir):
         task.state = "done"
         app._register_task(task, "http", 0)
     app.update()
+    app.tree.yview_moveto(0)
+    app.tree.focus_force()
+    app.update()
+    rows = app.tree.get_children()
+    x, y, _, height = app.tree.bbox(rows[0], "name")
+    app.tree.event_generate("<ButtonPress-1>", x=x + 10, y=y + height // 2)
+    app.tree.event_generate("<B1-Motion>", x=x + 10, y=app.tree.winfo_height() - 9)
+    deadline = time.monotonic() + 2
+    while app.tree.yview()[0] == 0 and time.monotonic() < deadline:
+        app.update()
+        time.sleep(0.01)
+    assert app.tree.yview()[0] > 0, "Dragging near the lower edge did not scroll the queue"
+    app.tree.event_generate("<KeyPress-Escape>")
+    app.tree.event_generate("<ButtonRelease-1>", x=x + 10, y=app.tree.winfo_height() - 9)
+    app.update()
+    assert app.tree.get_children() == rows and app._queue_drag_timer is None, "Escape must cancel drag and scrolling"
+    app.tree.yview_moveto(0)
     app._tick()
     for timer in app.tk.call("after", "info"):
         app.after_cancel(timer)
@@ -129,6 +146,45 @@ def check_refresh(app, output_dir):
     print("PASS: 200 unchanged tasks, 10 refreshes: 0 row writes, %.1f ms" % elapsed)
     print("PASS: 2000-log burst: first 200 in %.1f ms; all logs retained in order" % batch_ms)
     print("PASS: 40 resize steps, queue stayed usable")
+
+
+def check_queue_reorder(app, screenshots):
+    tree = app.tree
+    previous_focus = app.focus_get()
+    tree.focus_force()
+    app.update()
+    original_rows = tree.get_children()
+    running, waiting, queued = app.tasks[:3]
+    queued_row = original_rows[2]
+    x, start, _, height = tree.bbox(queued_row, "name")
+    _, top, _, _ = tree.bbox(original_rows[1], "name")
+    tree.event_generate("<ButtonPress-1>", x=x + 12, y=start + height // 2)
+    tree.event_generate("<B1-Motion>", x=x + 12, y=top + 4)
+    app.update()
+    assert app._queue_drop_line.winfo_ismapped() and tree.get_children() == original_rows
+    capture(app, screenshots / "浅黑-拖动队列.png")
+    tree.event_generate("<ButtonRelease-1>", x=x + 12, y=top + 4)
+    app.update()
+    assert app.tasks[:3] == [running, queued, waiting]
+    assert tree.get_children()[:3] == (original_rows[0], queued_row, original_rows[1])
+    assert tree.selection() == (queued_row,) and not app._queue_drop_line.winfo_ismapped()
+    assert [record["url"] for record in gui.load_tasks()][:3] == [running.url, queued.url, waiting.url]
+
+    waiting.state = "queued"
+    with patch.object(app, "max_concurrent", 2), patch.object(queued, "start") as next_start, \
+            patch.object(waiting, "start") as later_start:
+        gui.DownloaderApp._try_start_queued(app)
+        next_start.assert_called_once_with()
+        later_start.assert_not_called()
+    queued.state, waiting.state = "queued", "paused"
+    tree.event_generate("<Control-KeyPress-Down>")
+    assert tree.get_children() == original_rows and app.tasks[:3] == [running, waiting, queued]
+    tree.selection_set(original_rows[0])
+    tree.focus(original_rows[0])
+    (previous_focus or app.url_entry).focus_set()
+    app.update()
+    app._on_select(None)
+    print("PASS: drag preview, queue reorder, persisted order, launch priority and keyboard reorder")
 
 
 def main():
@@ -183,8 +239,8 @@ def main():
             assert view_labels[4] == "TLS 指纹伪装"
             assert app.edit_menu is None and app.help_menu is None
             assert app.log_panel.winfo_ismapped(), "Log starts expanded"
-            assert app.pause_button.instate(["disabled"])
-            assert app.resume_button.instate(["disabled"])
+            assert app.transfer_button.instate(["disabled"])
+            assert app.remove_button.instate(["disabled"])
             check_native_caption(app)
             file_label = app._menu_labels[0]
             app.update()
@@ -199,6 +255,47 @@ def main():
             assert not app.file_menu.posted and app.focus_get() is file_label
             app.url_entry.focus_set()
             capture(app, args.output_dir / "浅黑-空队列.png")
+
+            choose_dir = app._dir_button
+            separator = next(child for child in choose_dir.master.winfo_children()
+                             if child.winfo_class() == "TSeparator")
+            assert separator.winfo_ismapped()
+            assert separator.winfo_rootx() + separator.winfo_width() <= choose_dir.winfo_rootx()
+            assert str(choose_dir.cget("image")[0]) == str(app._glyphs["folder"][0])
+            choose_dir.event_generate("<Enter>")
+            app.update()
+            assert choose_dir.instate(["active"])
+            capture(app, args.output_dir / "浅黑-保存位置悬停.png")
+            choose_dir.event_generate("<Leave>")
+            assert choose_dir.instate(["!active"])
+            assert app.dir_entry.tk_focusNext() == choose_dir
+            saved_directory = app.dir_var.get()
+            with patch.object(gui.filedialog, "askdirectory", return_value=temp) as ask, \
+                    patch.object(app, "_save_settings") as save:
+                choose_dir.invoke()
+                assert ask.call_args.kwargs["parent"] is app
+                assert app.dir_var.get() == temp
+                save.assert_called_once_with()
+            app.dir_var.set(saved_directory)
+
+            active = DownloadTask("https://example.invalid/active", temp)
+            active.state = "running"
+            waiting = DownloadTask("https://example.invalid/waiting", temp)
+            waiting.state = "queued"
+            with patch.object(app, "tasks", [active, waiting]), patch.object(waiting, "start") as start:
+                app.max_tasks_var.set(1)
+                start.assert_not_called()
+                app.threads_var.set(12)
+                assert active.thread_limit == waiting.thread_limit == 12
+                app.threads_var.set("")
+                assert app.threads_per_task == 12
+                app._max_tasks_spinbox.event_generate("<<Increment>>")
+                start.assert_called_once_with()
+                assert active.state == "running" and app.max_concurrent == 2
+                app.max_tasks_var.set(1)
+                assert active.state == "running"
+            app.threads_var.set(8)
+            app.max_tasks_var.set(3)
 
             # Fixture data is for layout inspection only; no task starts.
             app._try_start_queued = lambda: None
@@ -229,11 +326,12 @@ def main():
             app.update()
             assert not app.empty_panel.winfo_ismapped()
             assert len(app.tree.get_children()) == 6
+            check_queue_reorder(app, args.output_dir)
             assert app.percent_var.get() == "62.8%"
             for state in ("running", "error", "expired", None):
                 assert_open_progress(app, state)
-            assert app.pause_button.instate(["!disabled"])
-            assert app.resume_button.instate(["disabled"])
+            assert app.transfer_button.instate(["!disabled"])
+            assert str(app.transfer_button.cget("image")[0]) == str(app._glyphs["pause"][0])
             assert app.replace_button.instate(["disabled"])
             assert len(app.tasks[0].get_segments()) == 8
             with patch.object(app.segment_canvas, "delete", wraps=app.segment_canvas.delete) as redraw:
@@ -256,6 +354,8 @@ def main():
             app.update()
             light_bg, light_fg = PALETTES["light"]
             assert app.cget("background") == app.segment_canvas.cget("background") == light_bg
+            assert str(app._dir_button.cget("image")[0]) == str(app._glyphs["folder"][0])
+            assert _rgb(app._dir_hover_image.get(0, 0)) == _rgb(light_fg)
             assert app.file_menu.cget("background") == light_bg
             assert app.file_menu.cget("foreground") == light_fg
             assert app.view_menu.entrycget(0, "label") == "切换到浅黑"
@@ -285,11 +385,42 @@ def main():
             for task in app.tasks:
                 app.tree.selection_set(app.task_rows[id(task)])
                 app._on_select(None)
-                assert app.pause_button.instate(
-                    ["!disabled"] if task.state in ("running", "queued") else ["disabled"])
-                assert app.resume_button.instate(
-                    ["!disabled"] if task.state in ("paused", "queued", "error", "expired") else ["disabled"])
+                kind = "pause" if task.state in ("running", "queued") else "play"
+                disabled = task.state == "done"
+                assert app.transfer_button.instate(["disabled"] if disabled else ["!disabled"])
+                assert str(app.transfer_button.cget("image")[0]) == str(app._glyphs[kind][int(disabled)])
                 assert STATE_LABELS[task.state] in app.info_var.get()
+
+            # Click the running row while a different task is selected.
+            running = app.tasks[0]
+            app._hover_item = app.task_rows[id(running)]
+            app._sync_row_actions()
+            toggle = app.transfer_button
+            toggle.event_generate("<Enter>")
+            assert app._tip_label.cget("text") == "暂停此任务"
+            toggle.invoke()
+            assert app._selected_task() is running and running.state == "paused"
+            assert str(toggle.cget("image")[0]) == str(app._glyphs["play"][0])
+            assert app._tip_label.cget("text") == "继续此任务"
+            app._tick()
+            with patch.object(running, "resume", side_effect=lambda: setattr(running, "state", "running")) as resume:
+                toggle.invoke()
+                resume.assert_called_once_with()
+                assert str(toggle.cget("image")[0]) == str(app._glyphs["pause"][0])
+                assert app._tip_label.cget("text") == "暂停此任务"
+                running.state = "paused"
+                toggle.invoke()  # The task changed before the visible pause button refreshed.
+                resume.assert_called_once_with()
+                assert str(toggle.cget("image")[0]) == str(app._glyphs["play"][0])
+                toggle.invoke()
+                running.state = "paused"
+                app._tick()  # The row label stayed paused across ticks, but the button changed.
+                assert str(toggle.cget("image")[0]) == str(app._glyphs["play"][0])
+            running.state = "running"
+            running._pause_evt.set()
+            toggle.event_generate("<Leave>")
+            app._hover_item = None
+            app._sync_row_actions()
 
             paused_row = app.task_rows[id(app.tasks[1])]
             completed = app.tasks[3]
@@ -357,13 +488,69 @@ def main():
                         app.update()
                         buttons = app._row_actions
                         assert buttons.winfo_ismapped(), "Hovered row has no action buttons"
-                        assert x + width <= buttons.winfo_x(), "Row buttons overlap download progress"
+                        assert buttons.winfo_x() == x + width + 8, "Row actions are not aligned to the left"
                         assert buttons.winfo_x() + buttons.winfo_width() <= app.tree.winfo_width(), "Row buttons are clipped"
+                        gap = app.remove_button.winfo_x() - app.replace_button.winfo_x() - app.replace_button.winfo_width()
+                        assert gap >= 20, "Remove button is too close to the other controls"
+                    if geometry == "1120x740" and _step == 0:
+                        capture(app, args.output_dir / "浅黑-紧凑模式.png")
                     app._hover_item = None
                     app._sync_row_actions()
                     app.tree.yview_moveto(0)
-                    if geometry == "1120x740" and _step == 0:
-                        capture(app, args.output_dir / "浅黑-紧凑模式.png")
+
+            running_row = app.task_rows[id(running)]
+            running.final_path = str(Path(temp) / "cancelled.bin")
+            unfinished = Path(running._data_path())
+            unfinished.write_bytes(b"partial download")
+            app._hover_item = running_row
+            app._sync_row_actions()
+            with patch.object(gui.messagebox, "askyesno", return_value=False) as ask:
+                app.cancel_button.invoke()
+                assert ask.call_args.args[0] == "取消下载"
+                assert running.filename in ask.call_args.args[1] and "断点" in ask.call_args.args[1]
+                assert ask.call_args.kwargs["default"] == "no" and ask.call_args.kwargs["icon"] == "warning"
+                assert running.state == "running" and unfinished.is_file()
+            with patch.object(gui.messagebox, "askyesno", return_value=True):
+                app.cancel_button.invoke()
+                assert running.state == "cancelled" and not unfinished.exists()
+                assert app.tree.exists(running_row) and app.cancel_button.instate(["disabled"])
+            print("PASS: cancel confirmation, partial data cleared after approval, task retained in queue")
+
+            completed.final_path = str(final_file)
+            app._hover_item = completed_row
+            app._sync_row_actions()
+            completed_id = app._bridge_ids[id(completed)]
+            with patch.object(gui.messagebox, "askyesno", return_value=False) as ask:
+                app.remove_button.invoke()
+                assert completed.filename in ask.call_args.args[1] and ask.call_args.kwargs["default"] == "no"
+                assert app.tree.exists(completed_row) and completed in app.tasks
+            with patch.object(gui.messagebox, "askyesno", return_value=True):
+                app.remove_button.invoke()
+                assert not app.tree.exists(completed_row) and completed not in app.tasks
+                assert app._hover_item is None and final_file.read_bytes() == b"fixture"
+                assert all(row["id"] != completed_id for row in app._bridge_task_list())
+
+                paused = app._task_for_row(paused_row)
+                paused.final_path = str(Path(temp) / "partial.bin")
+                partial = Path(paused._data_path())
+                partial.write_bytes(b"partial download")
+                app.tree.selection_set(paused_row)
+                app.tree.focus(paused_row)
+                app._on_select(None)
+                app.remove_button.invoke()
+                assert paused.state == "cancelled" and partial.read_bytes() == b"partial download"
+                assert all(row["url"] != paused.url for row in gui.load_tasks())
+
+                for task in list(app.tasks):
+                    row = app.task_rows[id(task)]
+                    app.tree.selection_set(row)
+                    app.tree.focus(row)
+                    app._on_select(None)
+                    app.remove_button.invoke()
+            app.update()
+            assert not app.tree.get_children() and app.empty_panel.winfo_ismapped()
+            assert not gui.load_tasks() and app.selected is None
+            print("PASS: remove confirmation, saved and partial files preserved, deleted tasks cleared from queue and bridge")
 
             app._append_log("界面检查：日志展开与清空。")
             app._clear_log()
@@ -374,7 +561,7 @@ def main():
             assert app.percent_var.get() == "—"
             app.threads_var.set("")
             app.max_tasks_var.set("")
-            app._on_max_tasks_change()
+            app._commit_download_limits()
             assert app.threads_var.get() == 8
             assert app.max_tasks_var.get() == 3
             check_refresh(app, temp)

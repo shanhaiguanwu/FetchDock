@@ -181,6 +181,7 @@
       $("bridge-status").hidden = true;
       $("blob-hint").textContent = "此页面含有分段播放的媒体。列表仅显示可直接下载的文件。";
     } else {
+      $("send-location").hidden = false;
       checkBridge();
       initTaskPanel();
     }
@@ -393,6 +394,7 @@
       type: "sendToDownloader",
       referer: pageUrl,
       check: false,            // 用户明确勾选的资源不做「网页链接」预检
+      ...(browserOnly ? {} : { saveLocation: $("send-location").value }),
       items: items.map(function (it) {
         return { url: it.url, filename: it.name || "" };
       }),
@@ -437,7 +439,8 @@
       if (resp.uncertain) {
         setFooter("已确认提交 " + okN + " 项，其余提交结果未确认；请先查看下载器，避免重复添加。", "err");
       } else if (resp.ok && badN === 0 && okN > 0) {
-        setFooter("已发送 " + okN + " 个任务到下载器，去下载器窗口查看进度吧。", "ok");
+        setFooter(resp.awaiting_directory ? "请在 FetchDock 为这 " + okN + " 项选择下载目录。" :
+          "已发送 " + okN + " 个任务到下载器，去下载器窗口查看进度吧。", "ok");
       } else if (okN > 0) {
         setFooter("已发送 " + okN + " 个，失败 " + badN + " 个（" +
           (results.find(function (r) { return !r.ok; }).message || "") + "）", "err");

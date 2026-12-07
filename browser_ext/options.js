@@ -2,7 +2,8 @@
 (function () {
   "use strict";
 
-  var DEFAULTS = { tdm_send_cookies: true, tdm_precheck: true, tdm_auto_start: true };
+  var DEFAULTS = { tdm_send_cookies: true, tdm_precheck: true, tdm_auto_start: true, tdm_save_location: "default" };
+  const saveLocation = document.getElementById("save-location");
 
   const capture = document.getElementById("capture-downloads");
   const captureStatus = document.getElementById("capture-status");
@@ -33,6 +34,8 @@
     document.getElementById("send-cookies").checked = v.tdm_send_cookies !== false;
     document.getElementById("precheck").checked = v.tdm_precheck !== false;
     document.getElementById("auto-start").checked = v.tdm_auto_start !== false;
+    saveLocation.value = v.tdm_save_location === "ask" ? "ask" : "default";
+    saveLocation.disabled = false;
   });
 
   function save() {
@@ -40,6 +43,7 @@
       tdm_send_cookies: document.getElementById("send-cookies").checked,
       tdm_precheck: document.getElementById("precheck").checked,
       tdm_auto_start: document.getElementById("auto-start").checked,
+      tdm_save_location: saveLocation.value,
     };
     chrome.storage.sync.set(payload, function () {
       var el = document.getElementById("saved");
@@ -51,6 +55,7 @@
   document.getElementById("send-cookies").addEventListener("change", save);
   document.getElementById("precheck").addEventListener("change", save);
   document.getElementById("auto-start").addEventListener("change", save);
+  saveLocation.addEventListener("change", save);
   document.getElementById("install-command").value = "python native_host.py --install " + chrome.runtime.id;
   document.getElementById("install-command-packaged").value = '& "D:\\Program Files\\FetchDock\\FetchDockNative.exe" --install ' + chrome.runtime.id;
   document.getElementById("start-downloader").addEventListener("click", function () {

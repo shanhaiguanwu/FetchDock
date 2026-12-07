@@ -1,5 +1,6 @@
 """Media routing and manifest regressions found by the full-format download matrix."""
 import io
+import threading
 import unittest
 from unittest.mock import MagicMock, patch
 import xml.etree.ElementTree as ET
@@ -74,6 +75,45 @@ class MediaTests(unittest.TestCase):
         self.assertEqual(start.call_args.kwargs["encoding"], "utf-8")
         self.assertEqual(task.final_path, "C:/下载/视频.mp4")
         self.assertEqual(task.state, "done")
+
+    def test_video_cancel_during_process_creation_stops_new_process(self):
+        task = VideoDownloader("https://example.test/video", ".")
+        process = MagicMock(stdout=io.StringIO(""), stderr=io.StringIO(""))
+
+        def start(*args, **kwargs):
+            task.cancel()
+            return process
+
+        with patch("fetchdock.video_downloader.find_ytdlp", return_value="yt-dlp.exe"), \
+                patch("fetchdock.video_downloader.find_ffmpeg_dir", return_value=None), \
+                patch("fetchdock.video_downloader.subprocess.Popen", side_effect=start):
+            task._run()
+        process.terminate.assert_called_once_with()
+        process.wait.assert_called_once_with()
+        self.assertEqual(task.state, "cancelled")
+
+    def test_video_resume_waits_for_previous_worker(self):
+        task = VideoDownloader("https://example.test/video", ".")
+        previous_can_exit = threading.Event()
+        resumed = threading.Event()
+        previous = threading.Thread(target=previous_can_exit.wait, daemon=True)
+        previous.start()
+        task._worker = previous
+        task.state = "paused"
+        task._cancel_evt.set()
+
+        with patch.object(task, "_run", side_effect=resumed.set):
+            try:
+                task.resume()
+                self.assertEqual(task.state, "probing")
+                self.assertTrue(task._cancel_evt.is_set())
+                self.assertFalse(resumed.is_set())
+            finally:
+                previous_can_exit.set()
+                task._worker.join(timeout=2)
+
+        self.assertTrue(resumed.is_set())
+        self.assertFalse(task._cancel_evt.is_set())
 
 
 if __name__ == "__main__":
