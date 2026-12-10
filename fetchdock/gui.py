@@ -364,6 +364,9 @@ class DownloaderApp(tk.Tk):
         self._path_row = ttk.Frame(card)
         self._path_row.pack(fill="x", pady=(4, 0))
         self.dir_var = tk.StringVar(value=self._cfg.get("dir", os.path.join(os.path.expanduser("~"), "Downloads")))
+        self._download_dir = self.dir_var.get()
+        self._updating_task_directory = False
+        self.dir_var.trace_add("write", self._remember_download_dir)
         path_host = ttk.Frame(self._path_row)
         path_host.pack(side="left", fill="x", expand=True)
         self.dir_entry = ttk.Entry(path_host, textvariable=self.dir_var, style="Path.TEntry")
@@ -1632,6 +1635,10 @@ class DownloaderApp(tk.Tk):
         except Exception:
             pass
 
+    def _remember_download_dir(self, *_args):
+        if not self._updating_task_directory:
+            self._download_dir = self.dir_var.get()
+
     def _choose_dir(self):
         d = filedialog.askdirectory(parent=self, title="选择保存目录",
                                      initialdir=self.dir_var.get() or os.path.expanduser("~"))
@@ -1647,6 +1654,15 @@ class DownloaderApp(tk.Tk):
     def _on_select(self, _evt):
         sel = self.tree.selection()
         self.selected = sel[0] if sel else None
+        if task := self._selected_task():
+            self.url_var.set(task.url)
+            self._updating_task_directory = True
+            try:
+                self.dir_var.set(task.output_dir)
+            finally:
+                self._updating_task_directory = False
+        else:
+            self.dir_var.set(self._download_dir)
         self._mark_current_row()
         self._update_progress(time.time())
         self._sync_row_actions()
@@ -2178,8 +2194,8 @@ class DownloaderApp(tk.Tk):
     # -------------------- aria2 兼容入口 --------------------
 
     def _default_download_dir(self):
-        """仅主线程调用：读取界面上的下载目录。"""
-        out = self.dir_var.get().strip()
+        """仅主线程调用：获取用户配置的默认下载目录。"""
+        out = self._download_dir.strip()
         return out or os.path.join(os.path.expanduser("~"), "Downloads")
 
     def _download_dir_for_bridge(self):
@@ -2442,9 +2458,7 @@ class DownloaderApp(tk.Tk):
 
     def _add_external_items(self, items):
         """把浏览器扩展投递的任务加入列表（主线程执行）。"""
-        out = self.dir_var.get().strip()
-        if not out:
-            out = os.path.join(os.path.expanduser("~"), "Downloads")
+        out = self._default_download_dir()
         try:
             rate = max(0, float(self.rate_var.get()))
         except (TypeError, ValueError):
@@ -2972,7 +2986,7 @@ class DownloaderApp(tk.Tk):
         save_config({
             **{key: self._cfg[key] for key in ("rpc_origin", "rpc_secret") if key in self._cfg},
             "theme": self.theme_mode,
-            "dir": self.dir_var.get().strip(),
+            "dir": self._download_dir.strip(),
             "threads": self.threads_per_task,
             "rate": self.rate_var.get().strip(),
             "proxy": self.proxy_var.get().strip(),

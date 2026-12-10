@@ -159,6 +159,9 @@ def check_queue_reorder(app, screenshots):
     x, start, _, height = tree.bbox(queued_row, "name")
     _, top, _, _ = tree.bbox(original_rows[1], "name")
     tree.event_generate("<ButtonPress-1>", x=x + 12, y=start + height // 2)
+    app.update()
+    assert app.url_entry.get() == queued.url, "Download URL did not follow the queue selection"
+    assert app.dir_entry.get() == queued.output_dir, "Save location did not follow the queue selection"
     tree.event_generate("<B1-Motion>", x=x + 12, y=top + 4)
     app.update()
     assert app._queue_drop_line.winfo_ismapped() and tree.get_children() == original_rows
@@ -305,7 +308,9 @@ def main():
                      "设计素材与项目源文件.zip", "产品说明书.pdf",
                      "需要重试的下载.zip", "等待更新地址的文件.bin")
             for index, (state, name) in enumerate(zip(states, names)):
-                task = DownloadTask("https://example.invalid/" + name, temp,
+                destination = Path(temp) / state
+                destination.mkdir()
+                task = DownloadTask("https://example.invalid/" + name, str(destination),
                                     filename=name, threads=8)
                 task.state = state
                 progress = (0.628, 0.32, 0, 1, 0.18, 0.41)[index]
@@ -326,7 +331,15 @@ def main():
             app.update()
             assert not app.empty_panel.winfo_ismapped()
             assert len(app.tree.get_children()) == 6
+            assert app.url_entry.get() == app.tasks[0].url, "First selected task URL is missing"
+            assert app.dir_entry.get() == app.tasks[0].output_dir, "First selected task save location is missing"
             check_queue_reorder(app, args.output_dir)
+            with patch.object(app, "_open_path") as open_path:
+                app._open_dir_button.invoke()
+                open_path.assert_called_once_with(app.tasks[0].output_dir)
+            app._save_settings()
+            assert app._download_dir_for_bridge() == saved_directory
+            assert module.load_config()["dir"] == saved_directory
             assert app.percent_var.get() == "62.8%"
             for state in ("running", "error", "expired", None):
                 assert_open_progress(app, state)
@@ -350,6 +363,8 @@ def main():
             typed_url = "https://example.invalid/unsaved.zip"
             app.url_var.set(typed_url)
             selected = app.tree.selection()
+            app._tick()
+            assert app.url_entry.get() == typed_url, "Queue refresh overwrote the address being edited"
             app._toggle_theme()
             app.update()
             light_bg, light_fg = PALETTES["light"]
@@ -558,6 +573,7 @@ def main():
             app.tree.selection_remove(app.tree.selection())
             app._on_select(None)
             assert app.selected is None
+            assert app.dir_entry.get() == saved_directory
             assert app.percent_var.get() == "—"
             app.threads_var.set("")
             app.max_tasks_var.set("")
