@@ -17,6 +17,7 @@ import json
 import os
 import queue
 import re
+import sqlite3
 import subprocess
 import time
 import threading
@@ -32,7 +33,8 @@ import tkinter.font as tkfont
 import secrets
 
 from .downloader import (DownloadTask, make_command_refresh, http_open,
-                        DEFAULT_UA, sanitize_filename)
+                        DEFAULT_UA, infer_filename, sanitize_filename)
+from .download_history import DownloadHistory, HistoryWindow
 from .hls_downloader import HlsDownloader
 from .dash_downloader import DashDownloader
 from .video_downloader import VideoDownloader, is_video_url
@@ -248,6 +250,10 @@ class DownloaderApp(tk.Tk):
         self._detail_snapshot = None
         self._segment_snapshot = None
         self.task_options = {}     # id(task) -> 可恢复的创建参数
+        self.download_history = DownloadHistory(Path(APP_DATA_DIR) / "history.sqlite3")
+        self._pending_history = []
+        self._history_save_failed = False
+        self._history_window = None
         self.selected = None       # 当前选中任务 id
         self._last_tick = time.time()
         self._last_bytes = {}
@@ -449,6 +455,8 @@ class DownloaderApp(tk.Tk):
         ttk.Label(header, text="下载队列", style="Section.TLabel").pack(side="left")
         self.queue_var = tk.StringVar(value="0 个任务 / 0 项进行中")
         ttk.Label(header, textvariable=self.queue_var, style="Small.TLabel").pack(side="left", padx=(12, 0))
+        self._history_button = ttk.Button(header, text="下载历史", command=self._open_history)
+        self._history_button.pack(side="left", padx=(12, 0))
         ttk.Label(header, text="拖动任务可调整启动顺序。").pack(side="right")
         self.max_tasks_var = tk.IntVar(value=self.max_concurrent)
         self._max_tasks_spinbox = ttk.Spinbox(header, from_=1, to=16, textvariable=self.max_tasks_var,
@@ -1241,18 +1249,17 @@ class DownloaderApp(tk.Tk):
 
     def _reveal_task_folder(self):
         task = self._selected_task()
-        if task is None or task.state != "done":
-            return
-        path = getattr(task, "final_path", None)
+        if task is not None and task.state == "done":
+            self._reveal_file_location(getattr(task, "final_path", None), task.output_dir)
+
+    def _reveal_file_location(self, path, folder):
         if os.name == "nt" and path and os.path.isfile(path):
             try:
                 self._select_in_explorer(os.path.abspath(path))
-                return
+                return True
             except OSError:
                 pass
-        folder = task.output_dir
-        if folder and os.path.isdir(folder):
-            self._open_path(folder)
+        return bool(folder and os.path.isdir(folder) and self._open_path(folder))
 
     @staticmethod
     def _select_in_explorer(path):
@@ -1270,8 +1277,10 @@ class DownloaderApp(tk.Tk):
             raise OSError("Unable to initialize the Windows shell")
         item = pointer()
         try:
-            shell.SHParseDisplayName(path, None, ctypes.byref(item), 0, None)
-            shell.SHOpenFolderAndSelectItems(item, 0, None, 0)
+            if shell.SHParseDisplayName(path, None, ctypes.byref(item), 0, None) < 0:
+                raise OSError("Unable to locate the file in Windows Explorer")
+            if shell.SHOpenFolderAndSelectItems(item, 0, None, 0) < 0:
+                raise OSError("Unable to select the file in Windows Explorer")
         finally:
             ole.CoTaskMemFree(item)
             ole.CoUninitialize()
@@ -1285,7 +1294,15 @@ class DownloaderApp(tk.Tk):
             else:
                 subprocess.Popen(["xdg-open", path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         except OSError:
-            pass
+            return False
+        return True
+
+    def _open_history(self):
+        self._save_pending_tasks()
+        if self._history_window is None or not self._history_window.winfo_exists():
+            self._history_window = HistoryWindow(self)
+        self._history_window.lift()
+        self._history_window.search_entry.focus_set()
 
     def _mark_current_row(self):
         previous = getattr(self, "_tagged_row", None)
@@ -1536,6 +1553,8 @@ class DownloaderApp(tk.Tk):
 
     def _recolor(self):
         self._bg, self._fg = PALETTES[self.theme_mode]
+        if self._history_window is not None and self._history_window.winfo_exists():
+            self._history_window.set_theme(self.theme_mode)
         settings = getattr(self, "_settings", None)
         if settings is not None:
             settings.configure(bg=self._bg)
@@ -1821,14 +1840,47 @@ class DownloaderApp(tk.Tk):
         self._save_pending_tasks()
         self._log("已导入断点任务: %s；选中后点击“继续”即可恢复。" % filename)
 
+    def _remember_completed_task(self, task):
+        if task.state != "done":
+            return
+        options = self.task_options[id(task)]
+        if options.get("history_added"):
+            return
+        completed_at = time.time()
+        for output in getattr(task, "output_files", ()) or (task.final_path,):
+            path = os.path.abspath(output) if output else None
+            folder = os.path.dirname(path) if path else os.path.abspath(task.output_dir)
+            name = os.path.basename(path) if path else task.filename or infer_filename(task.url)
+            self._pending_history.append((name, folder, path, completed_at))
+        options["history_added"] = True
+
+    def _save_completed_history(self):
+        pending = self.__dict__.get("_pending_history")
+        if not pending:
+            return
+        try:
+            self.download_history.add(pending)
+        except (OSError, sqlite3.Error) as error:
+            if not self._history_save_failed:
+                self._log("无法保存下载历史，将重试：%s" % error)
+            self._history_save_failed = True
+            return
+        pending.clear()
+        self._history_save_failed = False
+        if self._history_window is not None and self._history_window.winfo_exists():
+            self._history_window.refresh()
+
     def _save_pending_tasks(self):
-        """只保存可继续的任务；已完成或明确取消的任务不在下次启动时恢复。"""
+        """保存可继续的任务，并把已完成的任务写入下载历史。"""
         records = []
         for task in self.tasks:
             is_http = isinstance(task, DownloadTask)
             # HTTP 换源同时修改地址和请求头，保存时必须读取同一份状态。
             with task._lock if is_http else nullcontext():
-                if task.state in ("done", "cancelled"):
+                if task.state == "done":
+                    self._remember_completed_task(task)
+                    continue
+                if task.state == "cancelled":
                     continue
                 options = self.task_options.get(id(task), {})
                 rec = {
@@ -1855,6 +1907,7 @@ class DownloaderApp(tk.Tk):
                     if task._pending_mirror_url:
                         rec["pending_mirror_url"] = task._pending_mirror_url
             records.append(rec)
+        self._save_completed_history()
         save_tasks(records)
 
     def _running_count(self):
@@ -2029,6 +2082,7 @@ class DownloaderApp(tk.Tk):
         next_row = self.tree.next(row) or self.tree.prev(row)
         if self._hover_item == row:
             self._hover_item = None
+        self._remember_completed_task(task)
         self.tasks.remove(task)
         self.task_rows.pop(task_id)
         self.task_options.pop(task_id)
@@ -2851,6 +2905,8 @@ class DownloaderApp(tk.Tk):
             if not item:
                 continue
             st = task.get_stats()
+            if st["state"] == "done":
+                self._remember_completed_task(task)
             name = st["filename"] or os.path.basename(st["url"] or task.url)
             state_cn = state_label(st["state"])
             size = human_size(st["total"]) if st["total"] else human_size(st["downloaded"])
@@ -2862,6 +2918,8 @@ class DownloaderApp(tk.Tk):
                 self._row_values[item] = values
             if item == action_item and st["state"] != self._row_action_state:
                 self._sync_row_actions()
+        if not self._history_save_failed:
+            self._save_completed_history()
         summary = "%d 个任务 / %d 项进行中" % (len(self.tasks), self._running_count())
         if self.queue_var.get() != summary:
             self.queue_var.set(summary)
@@ -3014,6 +3072,8 @@ class DownloaderApp(tk.Tk):
                         t.cancel()
             except Exception:
                 pass
+            self._remember_completed_task(t)
+        self._save_completed_history()
         self.destroy()
 
 

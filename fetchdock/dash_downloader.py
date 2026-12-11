@@ -61,6 +61,7 @@ class DashDownloader:
         self.state = "idle"
         self.error = None
         self.final_path = None
+        self.output_files = ()
         self._cancel_evt = threading.Event()
         self._pause_evt = threading.Event()
         self._pause_evt.set()
@@ -257,6 +258,7 @@ class DashDownloader:
                     dest = os.path.join(self.output_dir, "dash_%s_%s" % (role, os.path.basename(tf)))
                     os.replace(tf, dest)
                     kept.append(dest)
+                self.output_files = tuple(kept)
                 self.final_path = " + ".join(kept)
                 self._log("未检测到 ffmpeg，已保留音视频轨道: %s" % "、".join(kept))
                 self._log("提示：安装 ffmpeg 后执行 ffmpeg -y -i video -i audio -c copy out.mp4")
