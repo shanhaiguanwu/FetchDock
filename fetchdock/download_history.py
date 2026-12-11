@@ -43,6 +43,15 @@ class DownloadHistory:
                 ORDER BY completed_at DESC, id DESC
             """, (filename.strip().casefold(),)).fetchall()
 
+    def matching_names(self, names):
+        if not names or not self.path.exists():
+            return set()
+        with closing(sqlite3.connect(self.path, timeout=0.2)) as db:
+            db.create_function("matches", 1, lambda filename: filename.casefold() in names)
+            return {filename.casefold() for (filename,) in db.execute(
+                "SELECT filename FROM history WHERE matches(filename)"
+            )}
+
 
 class HistoryWindow(tk.Toplevel):
     def __init__(self, app):

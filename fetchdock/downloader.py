@@ -334,16 +334,16 @@ def infer_filename(url, cd=None, fallback="download"):
     return fallback
 
 
-def unique_filename(directory, name):
+def unique_filename(directory, name, *, reserved=()):
     """若目标文件已存在则自动重命名：name (1).ext、name (2).ext ...（保留双扩展名）"""
     base, ext = split_stem_ext(name)
-    candidate = os.path.join(directory, name)
-    if not os.path.exists(candidate):
-        return name
-    i = 1
-    while os.path.exists(os.path.join(directory, "%s (%d)%s" % (base, i, ext))):
+    candidate, i = name, 0
+    while candidate.casefold() in reserved or os.path.exists(os.path.join(directory, candidate)):
         i += 1
-    return "%s (%d)%s" % (base, i, ext)
+        suffix = " (%d)" % i
+        ending = suffix + ext[:MAX_FILENAME_LENGTH - len(suffix) - 1]
+        candidate = base[:MAX_FILENAME_LENGTH - len(ending)] + ending
+    return candidate
 
 
 # ---------------------------------------------------------------------------
