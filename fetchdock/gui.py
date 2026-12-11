@@ -35,6 +35,7 @@ import secrets
 from .downloader import (DownloadTask, make_command_refresh, http_open,
                         DEFAULT_UA, infer_filename, sanitize_filename)
 from .download_history import DownloadHistory, HistoryWindow
+from .batch_import import BatchImportWindow
 from .hls_downloader import HlsDownloader
 from .dash_downloader import DashDownloader
 from .video_downloader import VideoDownloader, is_video_url
@@ -254,6 +255,7 @@ class DownloaderApp(tk.Tk):
         self._pending_history = []
         self._history_save_failed = False
         self._history_window = None
+        self._batch_import_window = None
         self.selected = None       # 当前选中任务 id
         self._last_tick = time.time()
         self._last_bytes = {}
@@ -354,7 +356,11 @@ class DownloaderApp(tk.Tk):
         card = ttk.Frame(top, style="Card.TFrame", padding=12)
         card.grid(row=0, column=0, sticky="nsew", padx=(0, 12))
         self.new_card = card
-        ttk.Label(card, text="新建下载", style="Section.TLabel").pack(anchor="w", pady=(0, 8))
+        heading = ttk.Frame(card)
+        heading.pack(fill="x", pady=(0, 8))
+        ttk.Label(heading, text="新建下载", style="Section.TLabel").pack(side="left")
+        self.batch_button = ttk.Button(heading, text="批量导入", command=self._open_batch_import)
+        self.batch_button.pack(side="right")
         ttk.Label(card, text="下载地址").pack(anchor="w")
         url_row = ttk.Frame(card)
         url_row.pack(fill="x", pady=(4, 0))
@@ -602,6 +608,7 @@ class DownloaderApp(tk.Tk):
         self.configure(menu="")
         self._menu_labels = []
         self.file_menu = self._popup_menu()
+        self.file_menu.add_command(label="批量导入", command=self._open_batch_import)
         self.file_menu.add_command(label="恢复断点任务", command=lambda: self._open_settings("resume"))
         self.file_menu.add_separator()
         self.file_menu.add_command(label="+  代理与自动续链", command=lambda: self._open_settings("proxy"))
@@ -1306,6 +1313,12 @@ class DownloaderApp(tk.Tk):
         self._history_window.lift()
         self._history_window.search_entry.focus_set()
 
+    def _open_batch_import(self):
+        if self._batch_import_window is None or not self._batch_import_window.winfo_exists():
+            self._batch_import_window = BatchImportWindow(self, detect_kind)
+        self._batch_import_window.lift()
+        self._batch_import_window.links.focus_set()
+
     def _mark_current_row(self):
         previous = getattr(self, "_tagged_row", None)
         if previous and previous != self.selected:
@@ -1557,6 +1570,8 @@ class DownloaderApp(tk.Tk):
         self._bg, self._fg = PALETTES[self.theme_mode]
         if self._history_window is not None and self._history_window.winfo_exists():
             self._history_window.set_theme(self.theme_mode)
+        if self._batch_import_window is not None and self._batch_import_window.winfo_exists():
+            self._batch_import_window.set_theme(self.theme_mode)
         settings = getattr(self, "_settings", None)
         if settings is not None:
             settings.configure(bg=self._bg)
@@ -2645,8 +2660,8 @@ class DownloaderApp(tk.Tk):
         except Exception:
             return expected is None, {}
 
-    def _add_external_items(self, items):
-        """把浏览器扩展投递的任务加入列表（主线程执行）。"""
+    def _add_external_items(self, items, *, source="来自浏览器"):
+        """在主线程把已准备好的任务加入下载队列。"""
         out = self._default_download_dir()
         try:
             rate = max(0, float(self.rate_var.get()))
@@ -2677,7 +2692,7 @@ class DownloaderApp(tk.Tk):
                 else:
                     self._register_task(task, kind, rate, proxy)
                     task.start()
-                self._log("来自浏览器：已添加 %s [%s]" % (url, kind.upper()))
+                self._log("%s：已添加 %s [%s]" % (source, url, kind.upper()))
                 added += 1
                 if capture is not None:
                     accepted_captures.append(capture)
@@ -2686,12 +2701,13 @@ class DownloaderApp(tk.Tk):
                     capture.set_result(False)
                 if isinstance(it, dict) and it.get("bridge_id"):
                     self._bridge_tasks.pop(it["bridge_id"], None)   # 拒绝的任务不留占位
-                self._log("来自浏览器的任务添加失败：%s（%s）"
-                          % (it.get("url") if isinstance(it, dict) else it, e))
+                self._log("%s的任务添加失败：%s（%s）"
+                          % (source, it.get("url") if isinstance(it, dict) else it, e))
         if added:
             self._save_pending_tasks()
         for capture in accepted_captures:
             capture.set_result(True)
+        return added
 
     def _process_bridge_queue(self):
         """处理扩展投递的任务/操作队列 + 刷新桥接状态缓存（主线程）。"""
