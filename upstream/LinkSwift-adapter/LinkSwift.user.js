@@ -150,10 +150,13 @@
       // Build and validate all batches before the first POST.
       const batches = [];
       let batch = [];
-      const body = list => JSON.stringify({ source: options.source || "browser-extension",
+      let reconnectToken;
+      const source = options.source || "browser-extension";
+      const body = list => JSON.stringify({ source,
         skip_check: options.skip_check === true,
         ...(options.defer_precheck ? { defer_precheck: true } : {}),
-        ...(options.directory_request ? { directory_request: options.directory_request } : {}),
+        ...(reconnectToken ? { reconnect_token: reconnectToken } :
+          options.directory_request ? { directory_request: options.directory_request } : {}),
         items: list });
       for (const item of items) {
         let url;
@@ -167,7 +170,10 @@
       }
       if (batch.length) batches.push(batch);
       const p = await ensure();
-      if (options.directory_request && status?.choose_directory !== true) {
+      if (items.length === 1 && (source === "browser-extension" || source === "cloud-extension")) {
+        reconnectToken = status?.reconnect_token;
+      }
+      if (!reconnectToken && options.directory_request && status?.choose_directory !== true) {
         throw new Error("当前桌面版不支持逐次选择目录，请更新 FetchDock。");
       }
       const results = [];
@@ -193,7 +199,10 @@
         added += data.added;
         results.push(...data.results);
       }
-      return { ok: true, added, results, ...(options.directory_request && added ? { awaiting_directory: true } : {}) };
+      const outcome = { ok: true, added, results };
+      if (added && reconnectToken) outcome.awaiting_reconnect = true;
+      else if (added && options.directory_request) outcome.awaiting_directory = true;
+      return outcome;
     }
     return { find, ensure, push, getStatus: () => status };
   }

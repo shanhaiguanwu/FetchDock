@@ -291,7 +291,9 @@ function reportResults(data) {
   const okList = results.filter((r) => r.ok);
   const badList = results.filter((r) => !r.ok);
   const parts = [];
-  if (data.awaiting_directory) {
+  if (data.awaiting_reconnect) {
+    parts.push("请在 FetchDock 确认回接旧任务");
+  } else if (data.awaiting_directory) {
     parts.push("请在 FetchDock 选择下载目录");
   } else if (okList.length === 1) {
     const r = okList[0];

@@ -35,6 +35,9 @@ def render(source=None):
                         }).catch(e => {''')
     source = re.sub(r'if \(temp.mode === "tdm"\) \{(?: Swal.close\(\);)? await this.sendTdm\(\); return; \}',
                     'if (temp.mode === "tdm") { Swal.close(); await this.sendTdm(); return; }', source)
+    source = source.replace("else if (failed) message.warning(`已提交",
+                            'else if (result.awaiting_reconnect) message.success("请在 FetchDock 确认回接旧任务。");\n'
+                            "\t\t\telse if (failed) message.warning(`已提交")
     vendors = ROOT / "browser_ext/vendor"
     libraries = "\n".join((vendors / name).read_text(encoding="utf-8") for name in
                           ("jquery.min.js", "sweetalert2.min.js", "md5.min.js"))

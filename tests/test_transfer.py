@@ -149,6 +149,42 @@ class TransferTests(unittest.TestCase):
         self.assertFalse(app._bridge_on_add(dict(payload, directory_request="D:/unsolicited"))["ok"])
         self.assertTrue(app._bridge_queue.empty())
 
+    def test_browser_reconnect_acknowledges_only_the_paired_candidate(self):
+        app = object.__new__(DownloaderApp)
+        app._bridge_queue = queue.Queue()
+        app._update_lock = threading.Lock()
+        app._applying_update = False
+        app._reconnect_token = "a" * 32
+        app._bridge_folder_items = {}
+        accepted = []
+
+        def receive(item):
+            accepted.append(item)
+            app._reconnect_token = None
+            return True
+
+        app._browser_reconnect = (None, receive)
+        payload = {"source": "cloud-extension", "reconnect_token": app._reconnect_token, "items": [
+            {"url": "https://example.test/new", "cookie": "session=fresh"},
+        ]}
+        self.assertFalse(app._bridge_on_add(dict(payload, reconnect_token="bad"))["results"][0]["ok"])
+        self.assertFalse(app._bridge_on_add(dict(payload, items=payload["items"] * 2))["results"][0]["ok"])
+        self.assertTrue(app._bridge_queue.empty())
+
+        responses = []
+        worker = threading.Thread(target=lambda: responses.append(app._bridge_on_add(payload)), daemon=True)
+        worker.start()
+        queued = app._bridge_queue.get(timeout=2)
+        app._bridge_queue.put(queued)
+        with patch.object(app, "_process_bridge_actions"), patch.object(app, "_add_external_items") as add:
+            app._process_bridge_queue()
+            add.assert_not_called()
+        worker.join(timeout=2)
+        self.assertTrue(responses[0]["awaiting_reconnect"])
+        self.assertEqual(accepted[0]["extra_headers"]["Cookie"], "session=fresh")
+        self.assertFalse(app._bridge_on_add(payload)["results"][0]["ok"])
+        self.assertTrue(app._bridge_queue.empty())
+
     def test_auto_capture_waits_for_desktop_and_discards_browser_credentials(self):
         app = object.__new__(DownloaderApp)
         app._bridge_queue = queue.Queue()

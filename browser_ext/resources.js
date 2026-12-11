@@ -439,8 +439,10 @@
       if (resp.uncertain) {
         setFooter("已确认提交 " + okN + " 项，其余提交结果未确认；请先查看下载器，避免重复添加。", "err");
       } else if (resp.ok && badN === 0 && okN > 0) {
-        setFooter(resp.awaiting_directory ? "请在 FetchDock 为这 " + okN + " 项选择下载目录。" :
-          "已发送 " + okN + " 个任务到下载器，去下载器窗口查看进度吧。", "ok");
+        var notice = "已发送 " + okN + " 个任务到下载器，去下载器窗口查看进度吧。";
+        if (resp.awaiting_reconnect) notice = "请在 FetchDock 确认回接旧任务。";
+        else if (resp.awaiting_directory) notice = "请在 FetchDock 为这 " + okN + " 项选择下载目录。";
+        setFooter(notice, "ok");
       } else if (okN > 0) {
         setFooter("已发送 " + okN + " 个，失败 " + badN + " 个（" +
           (results.find(function (r) { return !r.ok; }).message || "") + "）", "err");
