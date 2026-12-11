@@ -180,6 +180,7 @@ def _configure_theme(style, root, bg, fg):
                     borderwidth=0, relief="flat")
     # Selected row keeps the surface color. The filename weight and the rule are drawn by the app.
     style.map("Treeview", background=[("selected", bg)], foreground=[("selected", fg)])
+    style.map("History.Treeview", background=[("selected", fg)], foreground=[("selected", bg)])
     style.configure("Treeview.Heading", background=bg, foreground=fg,
                     font=("Microsoft YaHei UI", 9, "bold"),
                     padding=(8, 6), relief="flat", borderwidth=0)
