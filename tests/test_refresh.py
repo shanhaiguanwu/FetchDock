@@ -45,8 +45,13 @@ class RefreshTests(unittest.TestCase):
                         (self.path == "/new" and fixture.new_expired)):
                     self.send_error(403)
                     return
+                if self.path == "/browser" and self.headers.get("Cookie") != "session=fresh":
+                    self.send_error(403)
+                    return
                 start, end = map(int, self.headers["Range"][6:].split("-"))
                 body = fixture.content[start:end + 1]
+                if self.path == "/wrong-bytes":
+                    body = bytes(byte ^ 1 for byte in body)
                 self.send_response(200 if self.path == "/no-range" else 206)
                 if self.path == "/no-range":
                     body = fixture.content
@@ -55,7 +60,8 @@ class RefreshTests(unittest.TestCase):
                     self.send_header("Content-Range", "bytes %d-%d/%d" % (start, end, len(fixture.content)))
                 self.send_header("Content-Length", str(len(body)))
                 self.send_header("Content-Type", "application/octet-stream")
-                self.send_header("ETag", '"different"' if self.path == "/different" else '"same"')
+                if self.path != "/wrong-bytes":
+                    self.send_header("ETag", '"different"' if self.path == "/different" else '"same"')
                 self.end_headers()
                 if self.path == "/old" and len(body) > 1:
                     body = body[:128]
@@ -155,6 +161,36 @@ class RefreshTests(unittest.TestCase):
         self.assertEqual(task.final_path, original_path)
         self.assertEqual(Path(original_path).read_bytes(), self.content)
         self.assertIn(("/new", "bytes=128-2047"), self.requests)
+
+    def test_browser_reconnect_validates_saved_bytes_with_fresh_headers_and_resumes(self):
+        task = self.interrupted_task()
+        original_path = task.final_path
+        task.extra_headers = {"Cookie": "session=old", "Authorization": "old-only"}
+        task.source_url = self.base + "/origin"
+        task._save_meta()
+        task.replace_url(self.base + "/browser", browser_headers={"Cookie": "session=fresh"})
+        self.run_task(task, resume=True)
+        self.assertEqual(task.state, "done", task.error)
+        self.assertEqual(task.final_path, original_path)
+        self.assertEqual(Path(original_path).read_bytes(), self.content)
+        self.assertEqual(task.extra_headers, {"Cookie": "session=fresh"})
+        self.assertIsNone(task.source_url)
+        self.assertIn(("/browser", "bytes=0-127"), self.requests)
+        self.assertIn(("/browser", "bytes=128-2047"), self.requests)
+        self.assertNotIn(("/browser", "bytes=0-2047"), self.requests)
+
+    def test_browser_reconnect_rejects_different_saved_bytes_even_when_length_matches(self):
+        task = self.interrupted_task()
+        task.extra_headers = {"Cookie": "session=old"}
+        checkpoint = Path(task._meta_path()).read_bytes()
+        task.replace_url(self.base + "/wrong-bytes", browser_headers={"Cookie": "session=fresh"})
+        self.run_task(task, resume=True)
+        self.assertEqual(task.state, "error", task.error)
+        self.assertIn("文件内容", task.error)
+        self.assertEqual(task.url, self.base + "/old")
+        self.assertEqual(task.extra_headers, {"Cookie": "session=old"})
+        self.assertEqual(Path(task._meta_path()).read_bytes(), checkpoint)
+        self.assertEqual(self.data_of(task, 0, 128), self.content[:128])
 
     def test_hf_renews_twice_without_restarting_downloaded_ranges(self):
         self.expire_new = True
@@ -308,9 +344,7 @@ class RefreshTests(unittest.TestCase):
         self.assertEqual(task.state, "expired")
         self.assertEqual(self.data_of(task, 0, 128), self.content[:128])
 
-    def test_pending_manual_replacement_survives_desktop_restart(self):
-        task = self.interrupted_task()
-        task.replace_url(self.base + "/new")
+    def restore_gui_task(self, task):
         app = object.__new__(DownloaderApp)
         app.tasks = [task]
         app.task_options = {}
@@ -321,11 +355,28 @@ class RefreshTests(unittest.TestCase):
         app._log = lambda *_: None
         app._register_task = lambda restored_task, *a, **kw: app.tasks.append(restored_task)
         app._make_task = lambda url, out, threads, rate, kind, **kw: DownloadTask(
-            url, out, threads=threads, filename=kw.get("filename"), source_url=kw.get("source_url"))
+            url, out, threads=threads, filename=kw.get("filename"), source_url=kw.get("source_url"),
+            extra_headers=kw.get("extra_headers"))
         with patch("fetchdock.gui.load_tasks", return_value=[record]):
             app._restore_tasks()
-        restored = app.tasks[0]
+        return app.tasks[0]
+
+    def test_pending_manual_replacement_survives_desktop_restart(self):
+        task = self.interrupted_task()
+        task.replace_url(self.base + "/new")
+        restored = self.restore_gui_task(task)
         self.assertEqual(restored._pending_url, self.base + "/new")
+        self.run_task(restored, resume=True)
+        self.assertEqual(restored.state, "done", restored.error)
+        self.assertEqual(Path(restored.final_path).read_bytes(), self.content)
+
+    def test_pending_browser_reconnect_survives_desktop_restart(self):
+        task = self.interrupted_task()
+        task.extra_headers = {"Cookie": "session=old"}
+        task.replace_url(self.base + "/browser", browser_headers={"Cookie": "session=fresh"})
+        restored = self.restore_gui_task(task)
+        self.assertEqual(restored.extra_headers, {"Cookie": "session=old"})
+        self.assertEqual(restored._pending_browser_headers["Cookie"], "session=fresh")
         self.run_task(restored, resume=True)
         self.assertEqual(restored.state, "done", restored.error)
         self.assertEqual(Path(restored.final_path).read_bytes(), self.content)

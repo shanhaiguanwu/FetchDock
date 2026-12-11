@@ -4745,6 +4745,7 @@ button.downloadSubtitle:disabled {
 			const result = await tdmTransport.push(items, { source: "linkswift", skip_check: true });
 			const failed = result.results.length - result.added;
 			if (result.uncertain) message.warning(`已确认提交 ${result.added} 项；其余提交结果未确认，请先查看下载器，避免重复推送。`);
+			else if (result.awaiting_reconnect) message.success("请在 FetchDock 确认回接旧任务。");
 			else if (failed) message.warning(`已提交 ${result.added} 项，失败 ${failed} 项；请检查链接和请求头后重试失败项。`);
 			else message.success(`已提交 ${result.added} 项，请在下载器查看进度。`);
 			return result;

@@ -265,6 +265,8 @@ class DownloaderApp(tk.Tk):
         self._bridge_action_queue = queue.Queue()  # 扩展发起的任务操作（HTTP 线程 → 主线程）
         self._bridge_proxy_cache = ""
         self._bridge_status_cache = {}
+        self._browser_reconnect = None
+        self._reconnect_token = None
         self._bridge_ids = {}         # id(task) -> 桥接任务 ID
         self._bridge_tasks = {}       # 桥接任务 ID -> task
         self._update_lock = threading.Lock()
@@ -1784,7 +1786,14 @@ class DownloaderApp(tk.Tk):
                     task.set_thread_limit(threads)
                     task.reject_webpage = record.get("reject_webpage") is True
                     if record.get("pending_url"):
-                        task.replace_url(record["pending_url"])
+                        headers = record.get("pending_browser_headers")
+                        if headers is not None:
+                            try:
+                                headers = normalize_item({"url": record["pending_url"], "headers": headers})["extra_headers"]
+                            except ValueError:
+                                headers = None
+                        if headers is not None or "pending_browser_headers" not in record:
+                            task.replace_url(record["pending_url"], browser_headers=headers)
                     if record.get("pending_mirror_url") and record["pending_mirror_url"] != url:
                         task.switch_source(record["pending_mirror_url"])
                 # 新建对象没有工作线程；标为暂停，让 resume() 重建工作线程。
@@ -1904,6 +1913,8 @@ class DownloaderApp(tk.Tk):
                         rec["source_url"] = task.source_url
                     if task._pending_url:
                         rec["pending_url"] = task._pending_url
+                        if task._pending_browser_headers is not None:
+                            rec["pending_browser_headers"] = dict(task._pending_browser_headers)
                     if task._pending_mirror_url:
                         rec["pending_mirror_url"] = task._pending_mirror_url
             records.append(rec)
@@ -2017,7 +2028,8 @@ class DownloaderApp(tk.Tk):
             return
         url = TextPrompt(
             "更换下载地址", "粘贴新的 HTTP/HTTPS 下载地址：",
-            initialvalue=task.url, parent=self).result
+            initialvalue=task.url, parent=self,
+            alternate=self._browser_reconnect_action(task)).result
         if url is None:
             return
         url = url.strip()
@@ -2034,6 +2046,93 @@ class DownloaderApp(tk.Tk):
             task.state = "paused"
         self._save_pending_tasks()
         self._log("已保存候选地址；点击“继续”后校验并恢复，原有分片将保留。")
+
+    def _browser_reconnect_action(self, task):
+        if isinstance(task, DownloadTask) and task.state in ("paused", "expired", "error"):
+            return "从浏览器重新取链", lambda: self._begin_browser_reconnect(task)
+        return None
+
+    def _begin_browser_reconnect(self, task):
+        if self.bridge is None:
+            messagebox.showinfo("浏览器增强未开启", "请在「视图 → 浏览器增强」开启连接后再取链。", parent=self)
+            return
+        if self._browser_reconnect is not None:
+            self._browser_reconnect[0].lift()
+            return
+
+        attempt = (task._worker, task.url)
+
+        def available():
+            return (task in self.tasks and task.state in ("paused", "expired", "error")
+                    and (task._worker, task.url) == attempt)
+
+        if not available():
+            return
+        dialog = tk.Toplevel(self)
+        dialog.title("从浏览器重新取链")
+        dialog.transient(self)
+        dialog.configure(bg=self._bg)
+        dialog.minsize(460, 172)
+        dialog.resizable(False, False)
+        if os.name == "nt":
+            dialog.after_idle(lambda: _titlebar(dialog, self.theme_mode))
+        frame = ttk.Frame(dialog, padding=18)
+        frame.pack(fill="both", expand=True)
+        name = task.filename or infer_filename(task.url)
+        ttk.Label(frame, text=name, style="Section.TLabel", wraplength=440).pack(anchor="w")
+        status = tk.StringVar(dialog, value="在 FetchDock 浏览器扩展里重新取链。\n只推送这个文件，再回到这里确认。")
+        ttk.Label(frame, textvariable=status, wraplength=424, justify="left").pack(anchor="w", pady=(8, 14))
+        buttons = ttk.Frame(frame)
+        buttons.pack(fill="x")
+        candidate = None
+
+        def confirm():
+            if candidate is None or not available():
+                status.set("任务状态已变化，请重新选择要回接的任务。")
+                accept.state(["disabled"])
+                return
+            try:
+                task.replace_url(candidate["url"], browser_headers=candidate["extra_headers"])
+            except ValueError as error:
+                status.set(str(error))
+                return
+            task.state = "queued"
+            task.error = None
+            self._save_pending_tasks()
+            dialog.destroy()
+            self._log("已收到浏览器的新地址，将先校验文件，再从断点继续。")
+            self._try_start_queued()
+
+        accept = ttk.Button(buttons, text="校验并继续", style="Primary.TButton", command=confirm)
+        accept.state(["disabled"])
+        accept.pack(side="right")
+        cancel = ttk.Button(buttons, text="取消", command=dialog.destroy)
+        cancel.pack(side="right", padx=(0, 8))
+        cancel.focus_set()
+        dialog.bind("<Escape>", lambda _event: dialog.destroy())
+
+        def receive(item):
+            nonlocal candidate
+            if not available():
+                status.set("旧任务已变化，请关闭窗口后重试。")
+                self._reconnect_token = None
+                return False
+            candidate = item
+            self._reconnect_token = None
+            filename = item["filename"] or infer_filename(item["url"])
+            host = urllib.parse.urlsplit(item["url"]).hostname
+            status.set("浏览器已推送「%s」\n来源 %s\n确认后，FetchDock 会先核对新链接和已有分片。" % (filename, host))
+            accept.state(["!disabled"])
+            dialog.lift()
+            return True
+
+        def closed(event):
+            if event.widget is dialog:
+                self._browser_reconnect = self._reconnect_token = None
+
+        dialog.bind("<Destroy>", closed)
+        self._browser_reconnect = (dialog, receive)
+        self._reconnect_token = secrets.token_hex(16)
 
     def _confirm_queue_action(self, title, message):
         self._hide_tip()
@@ -2149,7 +2248,8 @@ class DownloaderApp(tk.Tk):
             rpc_origin = str(self._cfg.get("rpc_origin") or "") if self._cfg.get("rpc_secret") else ""
             self.bridge = BrowserBridge(port=port, on_add=self._bridge_on_add,
                                         on_ping=lambda: {**self._bridge_status_cache, "download_capture": True,
-                                                         "choose_directory": True},
+                                                         "choose_directory": True,
+                                                         "reconnect_token": self._reconnect_token},
                                         on_tasks=self._bridge_task_list, on_action=self._bridge_on_action,
                                         on_rpc=self._on_rpc, rpc_origin=rpc_origin)
             self.bridge.start()
@@ -2163,6 +2263,9 @@ class DownloaderApp(tk.Tk):
             self._log("浏览器增强启动失败：%s" % e)
 
     def _stop_bridge(self):
+        reconnect = self.__dict__.get("_browser_reconnect")
+        if reconnect is not None:
+            reconnect[0].destroy()
         b = self.bridge
         self.bridge = None
         if b is not None:
@@ -2378,6 +2481,8 @@ class DownloaderApp(tk.Tk):
         return {"ok": False, "error": "unsupported action"}
 
     def _bridge_on_add(self, payload):
+        if "reconnect_token" in payload:
+            return self._bridge_reconnect(payload)
         folder_request = payload.get("directory_request")
         if folder_request is not None and (
             not isinstance(folder_request, str) or not re.fullmatch(r"[0-9a-f]{32}", folder_request)
@@ -2389,6 +2494,36 @@ class DownloaderApp(tk.Tk):
             if self._applying_update:
                 return {"ok": False, "added": 0, "results": [], "error": "下载器正在更新，请稍后重试。"}
             return self._bridge_accept(payload, folder_request)
+
+    def _bridge_reconnect(self, payload):
+        """Transfer one explicitly paired browser item to the desktop review window."""
+        token, items = payload["reconnect_token"], payload.get("items")
+
+        def response(accepted, message):
+            return {"ok": True, "added": int(accepted),
+                    "results": [{"ok": accepted, "message": message}]}
+
+        if (not isinstance(token, str) or not token or token != self._reconnect_token
+                or not isinstance(items, list) or len(items) != 1
+                or payload.get("source") not in ("browser-extension", "cloud-extension")):
+            return response(False, "回接请求已失效，请在桌面端重新取链。")
+        try:
+            item = normalize_item(items[0])
+            if (item.get("kind") or detect_kind(item["url"])) != "http":
+                raise ValueError("目前仅支持回接普通 HTTP/HTTPS 文件。")
+        except ValueError as exc:
+            return response(False, str(exc))
+        acknowledged = Future()
+        with self._update_lock:
+            if self._applying_update:
+                return response(False, "下载器正在更新，请稍后重试。")
+            self._bridge_queue.put(dict(item, reconnect_token=token, reconnect_ack=acknowledged))
+        try:
+            if acknowledged.result(timeout=5):
+                return {**response(True, "请在 FetchDock 确认回接旧任务。"), "awaiting_reconnect": True}
+        except TimeoutError:
+            acknowledged.cancel()
+        return response(False, "桌面端未接收回接，请返回旧任务重新取链。")
 
     def _bridge_capture(self, payload, folder_request=None):
         deadline = time.monotonic() + 6
@@ -2582,6 +2717,13 @@ class DownloaderApp(tk.Tk):
         ready = []
         schedule_picker = not self._bridge_folder_items
         for item in pending:
+            if (ack := item.pop("reconnect_ack", None)) is not None:
+                if ack.set_running_or_notify_cancel():
+                    token = item.pop("reconnect_token")
+                    accepted = bool(token == self._reconnect_token and self._browser_reconnect
+                                    and self._browser_reconnect[1](item))
+                    ack.set_result(accepted)
+                continue
             request = item.pop("directory_request", None)
             if not request:
                 ready.append(item)
@@ -2854,7 +2996,7 @@ class DownloaderApp(tk.Tk):
             "粘贴新的下载地址后将自动从断点继续：\n"
             "点“取消”可稍后把指针移到该行，点“更换地址”手动处理"
             % (label, task.error or ""),
-            parent=self).result
+            parent=self, alternate=self._browser_reconnect_action(task)).result
         if url and task in self.tasks:
             self._supply_new_url(task, url.strip())
 

@@ -25,6 +25,28 @@ test("51 items split into 50 + 1 with headers preserved", async () => {
   assert.equal(batches[0].items[0].kind, "http");
 });
 
+test("an active browser reconnect pairs a single manual push, never the tail of a batch", async () => {
+  const token = "a".repeat(32);
+  const batches = [];
+  const client = create(async (url, opts) => {
+    if (url.endsWith("/ping")) return { ...ping, reconnect_token: token, choose_directory: true };
+    const body = JSON.parse(opts.body);
+    batches.push(body);
+    return { ok: true, added: body.items.length, results: body.items.map(() => ({ ok: true })) };
+  });
+  const result = await client.push(items(1), { source: "cloud-extension", directory_request: "a-choice" });
+  assert.equal(result.awaiting_reconnect, true);
+  assert.equal(result.awaiting_directory, undefined);
+  assert.equal(batches[0].reconnect_token, token);
+  assert.equal(batches[0].directory_request, undefined);
+  assert.equal(batches[0].items[0].headers.Cookie, "session=fake");
+
+  const batch = await client.push(items(51), { directory_request: "a-choice" });
+  assert.equal(batch.awaiting_directory, true);
+  assert.deepEqual(batches.slice(1).map(body => body.items.length), [50, 1]);
+  assert.ok(batches.slice(1).every(body => !body.reconnect_token && body.directory_request === "a-choice"));
+});
+
 test("partial failure is counted, HTTP success does not imply all items accepted", async () => {
   const client = create(async url => url.endsWith("/ping") ? ping : {
     ok: true, added: 1, results: [{ ok: true }, { ok: false, message: "invalid" }]

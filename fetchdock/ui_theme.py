@@ -213,10 +213,11 @@ class Scrollbar(ttk.Scrollbar):
 
 
 class TextPrompt(simpledialog.Dialog):
-    def __init__(self, title, prompt, *, parent, initialvalue="", show=""):
+    def __init__(self, title, prompt, *, parent, initialvalue="", show="", alternate=None):
         self.prompt = prompt
         self.initialvalue = initialvalue
         self.show = show
+        self.alternate = alternate
         super().__init__(parent, title)
 
     def body(self, master):
@@ -242,6 +243,14 @@ class TextPrompt(simpledialog.Dialog):
         ok.bind("<ButtonPress-1>", lambda e: ok.configure(style="PrimaryPressed.TButton"))
         ok.bind("<ButtonRelease-1>", lambda e: ok.configure(style="Primary.TButton"))
         ttk.Button(box, text="取消", command=self.cancel).pack(side="right", padx=(0, 8))
+        if self.alternate:
+            label, action = self.alternate
+
+            def choose_alternate():
+                self.cancel()
+                action()
+
+            ttk.Button(box, text=label, command=choose_alternate).pack(side="left", padx=(0, 8))
         self.bind("<Return>", self.ok)
         self.bind("<Escape>", self.cancel)
 

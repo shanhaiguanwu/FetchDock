@@ -387,6 +387,7 @@ class DownloadTask:
         self.source_url = hf_source_url(source_url or url) or source_url
         self.url = hf_source_url(url) or url
         self._pending_url = None
+        self._pending_browser_headers = None
         self._pending_mirror_url = None
         self.output_dir = output_dir
         self.threads = max(MIN_THREADS, min(int(threads), MAX_THREADS))
@@ -460,6 +461,8 @@ class DownloadTask:
         if previous is not None and previous.is_alive():
             if not (self._pending_url or self._pending_mirror_url):
                 return
+            # A paused worker must release its handles without deleting the checkpoint.
+            self._keep_parts = True
             self._cancel_evt.set()
         self._pause_evt.set()
         self._set_state("probing")
@@ -470,18 +473,21 @@ class DownloadTask:
             if self.state == "cancelled":
                 return
             self._cancel_evt.clear()
+            self._keep_parts = False
             self._run()
 
         self._worker = threading.Thread(target=run, daemon=True,
                                         name="task-%s" % id(self))
         self._worker.start()
 
-    def replace_url(self, url):
+    def replace_url(self, url, *, browser_headers=None):
         """暂存候选地址；工作线程校验通过后才提交，不在 GUI 线程联网。"""
         if not valid_download_url(url):
             raise ValueError("请输入有效的 HTTP/HTTPS 下载地址")
-        self._pending_mirror_url = None
-        self._pending_url = hf_source_url(url) or url
+        with self._lock:
+            self._pending_mirror_url = None
+            self._pending_url = hf_source_url(url) or url
+            self._pending_browser_headers = dict(browser_headers) if browser_headers is not None else None
 
     def switch_source(self, url):
         """暂存用户确认的换源；下载线程校验镜像后才丢弃原断点。"""
@@ -492,6 +498,7 @@ class DownloadTask:
         if self.state not in ("idle", "error", "expired"):
             raise RuntimeError("仅可为新任务或失败的任务更换下载源")
         self._pending_url = None
+        self._pending_browser_headers = None
         self._pending_mirror_url = url
 
     def checkpoint_bytes(self):
@@ -550,7 +557,6 @@ class DownloadTask:
         if self.state not in ("paused", "error", "expired"):
             return
         if self._pending_url:
-            self._pause_evt.set()
             self._set_state("idle")
             self.start()
             return
@@ -778,14 +784,15 @@ class DownloadTask:
 
     # -------------------- 探测 --------------------
 
-    def _merge_extra_headers(self, headers):
+    def _merge_extra_headers(self, headers, extra_headers=None):
         """把附加请求头（Referer/Cookie 等）合并进 headers（不覆盖 Range）。"""
-        for k, v in self.extra_headers.items():
+        extra = self.extra_headers if extra_headers is None else extra_headers
+        for k, v in extra.items():
             if str(k).lower() == "range":
                 continue
             headers[str(k)] = str(v)
 
-    def _probe_url(self, url, *, mirror=False):
+    def _probe_url(self, url, *, mirror=False, extra_headers=None):
         """
         探测任意 URL 的资源信息。
         :return: (total, accept_ranges, etag, content_disposition, content_type, final_url)
@@ -799,7 +806,7 @@ class DownloadTask:
         if mirror:
             headers["Accept-Encoding"] = "identity"
         else:
-            self._merge_extra_headers(headers)
+            self._merge_extra_headers(headers, extra_headers)
         req = urllib.request.Request(url, headers=headers)
         try:
             resp = http_open(req, proxy=self.proxy, context=None if mirror else self.context)
@@ -883,6 +890,8 @@ class DownloadTask:
         self._segments = []
         self._segment_downloaded = {}
         try:
+            meta = None
+            browser_probe = None
             if self.filename:
                 self.final_path = os.path.join(self.output_dir, self.filename)
                 meta = self._load_meta()
@@ -894,14 +903,43 @@ class DownloadTask:
                     with self._lock:
                         self._adopt_mirror(meta["url"], meta.get("source_url"))
             if self._pending_url:
-                candidate, self._pending_url = self._pending_url, None
-                ok, why = self._validate_new_url(candidate)
-                if not ok:
-                    raise IOError("换址校验失败：%s（已保留原地址和分片）" % why)
-                self.url = candidate
-                self.source_url = hf_source_url(candidate) or self.source_url
+                candidate, browser_headers = self._pending_url, self._pending_browser_headers
+                try:
+                    if browser_headers is None:
+                        ok, why = self._validate_new_url(candidate)
+                        if not ok:
+                            raise IOError(why)
+                    else:
+                        browser_probe = self._probe_browser_reconnect(candidate, browser_headers, meta)
+                        if self._cancel_evt.is_set():
+                            raise CancelledError()
+                except CancelledError:
+                    raise
+                except Exception as exc:
+                    with self._lock:
+                        if self._pending_url != candidate or self._pending_browser_headers is not browser_headers:
+                            return
+                        if self._cancel_evt.is_set():
+                            raise CancelledError() from exc
+                        self._pending_url = self._pending_browser_headers = None
+                    message = redact_log(str(exc), browser_headers)
+                    raise IOError("换址校验失败：%s（已保留原地址和分片）" % message) from None
+                with self._lock:
+                    if self._pending_url != candidate or self._pending_browser_headers is not browser_headers:
+                        return
+                    if self._cancel_evt.is_set():
+                        raise CancelledError()
+                    self._pending_url = self._pending_browser_headers = None
+                    self.url = candidate
+                    self.source_url = hf_source_url(candidate) or self.source_url
+                    if browser_headers is not None:
+                        self.extra_headers = browser_headers
             # 探测；若链接已过期且配置了续链方式，自动换新地址后重探
             while True:
+                if browser_probe is not None:
+                    total, accept_ranges, etag, cd, ctype, final_url = browser_probe
+                    filename = infer_filename(self.url, cd)
+                    break
                 if self._pending_mirror_url:
                     total, accept_ranges, filename, ctype, etag, final_url = self._probe_mirror()
                     break
@@ -948,6 +986,9 @@ class DownloadTask:
             self.total = total
             self._etag = etag
             self._content_type = ctype
+            if browser_probe is not None:
+                # The newly supplied credentials belong to the new entry, not the old one.
+                self.source_url = hf_source_url(self.url)
             if valid_download_url(final_url) and self.url != final_url:
                 # 保留用户最初给出的入口，不能只留下会过期的跳转结果。
                 self.source_url = self.source_url or self.url
@@ -969,6 +1010,8 @@ class DownloadTask:
                 if result == "ok":
                     break
                 if result == "degrade":
+                    if browser_probe is not None and self._resume_bytes:
+                        raise IOError("新地址停止支持分段下载，已保留断点")
                     # 分片请求遇到服务器忽略 Range（返回 200）-> 清理后整包重下
                     self._log("检测到服务器忽略 Range，自动降级为单线程整包下载")
                     self._cleanup()
@@ -1228,6 +1271,51 @@ class DownloadTask:
         except Exception as e:
             return False, "请求失败（%s）" % e
         return self._check_identity(total2, accept2, etag2, ctype)
+
+    def _probe_browser_reconnect(self, url, browser_headers, meta):
+        probe = self._probe_url(url, extra_headers=browser_headers)
+        total, ranges, etag, _cd, ctype, final_url = probe
+        ok, reason = self._check_identity(total, ranges, etag, ctype)
+        if not ok:
+            raise IOError(reason)
+        if not self._has_parts():
+            return probe
+        if not meta or not self.total or not self._use_range or not ranges:
+            raise IOError("缺少可续传的文件信息，无法安全回接")
+        if final_url == self.url and etag and etag == self._etag and not etag.startswith("W/"):
+            return probe
+        if meta.get("format") != META_VERSION or not os.path.isfile(self._data_path()) or self._legacy_parts():
+            raise IOError("无法核对旧格式的分片，请先确认文件来源")
+        # A tag is scoped to its resource URL. For a new URL, check every byte we will keep.
+        self._log("正在核对浏览器新地址与已保存的分片...")
+        with open(self._data_path(), "rb") as data:
+            for idx, start, _end in self._segments:
+                size = self._segment_downloaded[idx]
+                if not size:
+                    continue
+                end = start + size - 1
+                headers = {"User-Agent": DEFAULT_UA, "Range": "bytes=%d-%d" % (start, end)}
+                self._merge_extra_headers(headers, browser_headers)
+                headers["Accept-Encoding"] = "identity"
+                if etag and not etag.startswith("W/"):
+                    headers["If-Match"] = etag
+                request = urllib.request.Request(url, headers=headers)
+                with http_open(request, proxy=self.proxy, context=self.context) as response:
+                    expected = "bytes %d-%d/%d" % (start, end, total)
+                    if (response.status != 206 or response.headers.get("Content-Range", "").lower() != expected
+                            or response.headers.get("Content-Encoding", "identity").lower() != "identity"
+                            or (etag and not etag.startswith("W/") and response.headers.get("ETag") != etag)):
+                        raise IOError("新地址无法返回可核对的分片")
+                    data.seek(start)
+                    while size:
+                        self._pause_evt.wait()
+                        if self._cancel_evt.is_set():
+                            raise CancelledError()
+                        chunk = response.read(min(size, CHUNK_SIZE))
+                        if not chunk or chunk != data.read(len(chunk)):
+                            raise IOError("新地址的文件内容与已保存的分片不一致")
+                        size -= len(chunk)
+        return probe
 
     def _check_identity(self, total2, accept2, etag2, ctype):
         if ("text/html" in ctype.lower() or "application/xhtml" in ctype.lower()) and \
