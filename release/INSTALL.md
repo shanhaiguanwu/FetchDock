@@ -1,8 +1,8 @@
-# FetchDock 2.0.12 Windows x64
+# FetchDock 2.0.13 Windows x64
 
 ## 安装与升级
 
-从 [Windows x64 2.0.12 发布页](https://github.com/shanhaiguanwu/FetchDock/releases/tag/FetchDock-v2.0.12) 下载 `FetchDock-2.0.12-windows-x64-setup.exe`。安装程序默认使用 `D:\Program Files\FetchDock`，也可以在向导中选择目录。安装完成后，从开始菜单启动 FetchDock。Windows 发行包内置 Python、tkinter、AES-128 HLS 解密依赖、FFmpeg、ffprobe 和 yt-dlp。
+从 [Windows x64 2.0.13 发布页](https://github.com/shanhaiguanwu/FetchDock/releases/tag/FetchDock-v2.0.13) 下载 `FetchDock-2.0.13-windows-x64-setup.exe`。安装程序默认使用 `D:\Program Files\FetchDock`，也可以在向导中选择目录。安装完成后，从开始菜单启动 FetchDock。Windows 发行包内置 Python、tkinter、AES-128 HLS 解密依赖、FFmpeg、ffprobe 和 yt-dlp。
 
 覆盖升级时，先退出 FetchDock，再选择原安装目录。便携版使用 `windows-x64-portable.zip`，完整解压后直接运行 `FetchDock.exe`。手动升级便携版时，退出旧程序后将新版便携 ZIP 解压到单独目录，再运行其中的 `FetchDock.exe`。
 
@@ -11,7 +11,7 @@
 从同一发布页下载 `SHA256SUMS.txt`。在两个文件所在的目录中执行以下 PowerShell 命令。输出 `SHA-256 一致` 表示校验通过。
 
 ```powershell
-$file = 'FetchDock-2.0.12-windows-x64-setup.exe'
+$file = 'FetchDock-2.0.13-windows-x64-setup.exe'
 $line = @(Get-Content -LiteralPath 'SHA256SUMS.txt' | Where-Object { ($_ -split '\s+', 2)[1] -eq $file })
 if ($line.Count -ne 1) { throw '校验清单中找不到唯一的安装包条目' }
 $expected = ($line[0] -split '\s+', 2)[0]
