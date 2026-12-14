@@ -34,6 +34,7 @@ import secrets
 
 from .downloader import (DownloadTask, make_command_refresh, http_open,
                         DEFAULT_UA, infer_filename, sanitize_filename)
+from .diagnostics import DIAGNOSES, failure_kind
 from .download_history import DownloadHistory, HistoryWindow
 from .batch_import import BatchImportWindow
 from .hls_downloader import HlsDownloader
@@ -432,8 +433,21 @@ class DownloaderApp(tk.Tk):
         self.progress_canvas = tk.Canvas(card, height=8, highlightthickness=0, bd=0, bg=self._bg)
         self.progress_canvas.pack(fill="x", pady=(0, 8))
         self.progress_canvas.bind("<Configure>", lambda e: self._draw_progress(getattr(self, "_progress_state", None)))
+        self.diagnostic_panel = ttk.Frame(card)
+        self.diagnostic_reason = ttk.Label(self.diagnostic_panel, style="Section.TLabel")
+        self.diagnostic_reason.pack(anchor="w", pady=(0, 4))
+        self.diagnostic_hint = ttk.Label(self.diagnostic_panel, style="Small.TLabel", justify="left")
+        self.diagnostic_hint.pack(fill="x", pady=(0, 8))
+        self.diagnostic_panel.bind("<Configure>", self._fit_diagnostic)
+        diagnostic_actions = ttk.Frame(self.diagnostic_panel)
+        diagnostic_actions.pack(fill="x")
+        self.diagnostic_action = ttk.Button(diagnostic_actions, style="Primary.TButton")
+        self.diagnostic_action.pack(side="left")
+        self.diagnostic_copy = ttk.Button(diagnostic_actions, text="复制诊断")
+        self.diagnostic_copy.pack(side="left", padx=(8, 0))
         self.segment_heading_var = tk.StringVar(value="分段进度")
-        ttk.Label(card, textvariable=self.segment_heading_var, style="Small.TLabel").pack(anchor="w", pady=(0, 4))
+        self.segment_heading = ttk.Label(card, textvariable=self.segment_heading_var, style="Small.TLabel")
+        self.segment_heading.pack(anchor="w", pady=(0, 4))
         segments = ttk.Frame(card)
         segments.pack(fill="x")
         segments.columnconfigure(0, weight=1)
@@ -449,8 +463,6 @@ class DownloaderApp(tk.Tk):
             self.segment_canvas.bind(key, lambda e, d=direction: self.segment_canvas.yview_scroll(d, "units"))
         self.segment_canvas.bind("<MouseWheel>", lambda e:
                                  self.segment_canvas.yview_scroll(-int(e.delta / 120), "units") or "break")
-        self.error_canvas = tk.Canvas(card, height=1, highlightthickness=0, bd=0, bg=self._bg)
-        self.error_canvas.bind("<Configure>", lambda e: self._draw_error())
         card.bind("<Configure>", self._fit_filename)
 
     def _build_queue(self, content):
@@ -1378,39 +1390,66 @@ class DownloaderApp(tk.Tk):
         canvas.delete("all")
         canvas.create_image(0, 0, image=image, anchor="nw")
 
-    def _show_task_error(self, text, state):
-        self._error_text = text or ""
-        self._error_state = state
-        if not self._error_text:
-            if self.error_canvas.winfo_manager():
-                self.error_canvas.pack_forget()
-            return
-        if not self.error_canvas.winfo_manager():
-            self.error_canvas.pack(fill="x", pady=(8, 0))
-        self._draw_error()
+    def _diagnose_task(self, task, state, error):
+        if task is None or state not in ("error", "expired"):
+            return None
+        kind = "source" if state == "expired" else (getattr(task, "failure_kind", None) or failure_kind(error))
+        reason, hint, action = DIAGNOSES[kind]
+        if action == "link":
+            if isinstance(task, DownloadTask):
+                action = "reconnect" if self.bridge is not None else "replace"
+            else:
+                hint = "确认原地址仍可访问，再重试。也可以重新添加有效链接。"
+                action = "retry"
+        return reason, hint, action
 
-    def _draw_error(self):
-        text = getattr(self, "_error_text", "")
-        if not text or not self.error_canvas.winfo_manager():
+    def _fit_diagnostic(self, event):
+        for label in (self.diagnostic_reason, self.diagnostic_hint):
+            label.configure(wraplength=max(1, event.width))
+
+    def _show_task_diagnostic(self, task, diagnosis):
+        if diagnosis is None:
+            self.diagnostic_panel.pack_forget()
             return
-        canvas = self.error_canvas
-        width = max(canvas.winfo_width(), 40)
-        canvas.delete("all")
-        canvas.configure(bg=self._bg)
-        x = 20 if self._error_state == "expired" else 8
-        if self._error_state == "expired":
-            canvas.create_oval(8, 10, 14, 16, outline=self._fg)
-        item = canvas.create_text(x, 8, text=text, anchor="nw", fill=self._fg, font=FONTS["small"],
-                                  width=max(20, width - x - 8))
-        box = canvas.bbox(item)
-        if not box:
+        reason, hint, action = diagnosis
+        label = {
+            "retry": "重试",
+            "folder": "打开保存目录",
+            "reconnect": "从浏览器重新取链",
+            "replace": "更换下载地址",
+            "proxy": "查看代理设置",
+        }[action]
+        self.diagnostic_reason.configure(text=reason)
+        self.diagnostic_hint.configure(text=hint)
+        self.diagnostic_action.configure(text=label, command=lambda: self._run_diagnostic_action(task, action))
+        self.diagnostic_copy.configure(text="复制诊断", command=lambda: self._copy_diagnostic(task, diagnosis))
+        if not self.diagnostic_panel.winfo_manager():
+            self.diagnostic_panel.pack(fill="x", pady=(0, 12), before=self.segment_heading)
+
+    def _run_diagnostic_action(self, task, action):
+        if task is not self._selected_task():
             return
-        bottom = box[3] + 8
-        if self._error_state == "error":
-            canvas.create_line(x, box[3] + 2, box[2], box[3] + 2, fill=self._fg, dash=(2, 2))
-            bottom += 4
-        canvas.configure(height=bottom + 4)
-        canvas.create_rectangle(1, 1, width - 2, bottom + 2, outline=self._fg, dash=(3, 2))
+        diagnosis = self._diagnose_task(task, task.state, task.error)
+        if diagnosis is None or diagnosis[2] != action:
+            return
+        if action == "retry":
+            self._toggle_download("play")
+        elif action == "reconnect":
+            self._begin_browser_reconnect(task)
+        elif action == "replace":
+            self._replace_url()
+        elif action == "proxy":
+            self._open_settings("proxy")
+        elif not self._reveal_file_location(None, task.output_dir):
+            messagebox.showinfo("无法打开保存目录", "请检查原保存目录是否仍可访问。", parent=self)
+
+    def _copy_diagnostic(self, task, diagnosis):
+        if task is not self._selected_task() or task.state not in ("error", "expired"):
+            return
+        error = redact_log(task.error or "", getattr(task, "extra_headers", None))
+        self.clipboard_clear()
+        self.clipboard_append("\n".join(filter(None, (diagnosis[0], diagnosis[1], error))))
+        self.diagnostic_copy.configure(text="已复制")
 
     def _rebuild_glyphs(self):
         kinds = ("pause", "play", "cancel", "link", "trash", "folder")
@@ -1603,7 +1642,6 @@ class DownloaderApp(tk.Tk):
         self._queue_drop_line.configure(bg=self._fg)
         task = self._selected_task()
         self._draw_progress(task.state if task else None)
-        self._draw_error()
         self._place_select_line()
         self._refresh_copy_button()
 
@@ -3112,10 +3150,9 @@ class DownloaderApp(tk.Tk):
             live = "在途"
         else:
             live = STATE_CN.get(state, "")
-        err = ""
-        if t is not None and state in ("error", "expired") and getattr(t, "error", None):
-            err = str(t.error)
-        snapshot = (self.selected, state, detail, live, err)
+        err = getattr(t, "error", None)
+        diagnosis = self._diagnose_task(t, state, err)
+        snapshot = (self.selected, state, detail, live, err, diagnosis)
         if snapshot == self._detail_snapshot:
             return
         self._detail_snapshot = snapshot
@@ -3127,7 +3164,7 @@ class DownloaderApp(tk.Tk):
         self.live_var.set(live)
         self._progress_state = state
         self._draw_progress(state)
-        self._show_task_error(err, state)
+        self._show_task_diagnostic(t, diagnosis)
         self._apply_action_states(self._task_for_row(self._hover_item) if self._hover_item else t)
 
     def _update_segments(self, task):

@@ -26,6 +26,7 @@ import threading
 import subprocess
 import urllib.parse
 import urllib.request
+from .diagnostics import failure_kind
 from .transfer import redact_log
 
 from .downloader import (DEFAULT_UA, SOCKET_TIMEOUT, CancelledError, FragmentSlots,
@@ -73,6 +74,7 @@ class HlsDownloader:
 
         self.state = "idle"
         self.error = None
+        self.failure_kind = None
         self.final_path = None
         self._cancel_evt = threading.Event()
         self._pause_evt = threading.Event()
@@ -231,6 +233,7 @@ class HlsDownloader:
             self._log("已取消")
             self._set_state("cancelled")
         except Exception as e:
+            self.failure_kind = failure_kind(e)
             self.error = str(e)
             if is_expiry_error(e):
                 self._set_state("expired")
