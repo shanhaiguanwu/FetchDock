@@ -14,6 +14,7 @@ import subprocess
 import threading
 import time
 from urllib.parse import urlsplit
+from .diagnostics import failure_kind
 from .paths import APP_ROOT
 from .transfer import redact_log
 
@@ -76,6 +77,7 @@ class VideoDownloader:
 
         self.state = "idle"        # idle/probing/running/done/error/cancelled
         self.error = None
+        self.failure_kind = None
         self.final_path = None
         self.total = None          # 字节数（解析自 yt-dlp 进度）
         self._downloaded = 0       # 字节数
@@ -190,7 +192,9 @@ class VideoDownloader:
         with self._lock:
             if self._cancel_evt.is_set():
                 return
-            self.error = error
+            self.failure_kind = failure_kind(error) if error else None
+            message = str(error) or type(error).__name__
+            self.error = redact_log(message, self.extra_headers) if error else None
             self.state = state = "error" if error else "done"
         self._log("状态: %s" % state)
         if not error:
@@ -231,7 +235,7 @@ class VideoDownloader:
                 text=True, encoding="utf-8", errors="replace",
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         except Exception as e:
-            self._finish(str(e) or type(e).__name__)
+            self._finish(e)
             return
 
         with self._lock:
@@ -246,7 +250,8 @@ class VideoDownloader:
                 pass
         else:
             self._log("状态: running")
-        reader = threading.Thread(target=self._read_output, args=(process,), daemon=True)
+        errors = []
+        reader = threading.Thread(target=self._read_output, args=(process, errors), daemon=True)
         reader.start()
         code = process.wait()
         reader.join(timeout=2)
@@ -257,15 +262,17 @@ class VideoDownloader:
                 self._log("下载已取消")
             return
         if code != 0:
-            self._finish("yt-dlp 退出码 %d（可能需要登录/风控或该站点不支持）" % code)
+            self._finish(errors[-1] if errors else "yt-dlp 退出码 %d（可能需要登录或该站点不支持）" % code)
             return
         self._finish()
 
-    def _read_output(self, process):
+    def _read_output(self, process, errors):
         """读取 yt-dlp 输出：解析进度、Destination 与合并路径。"""
         for line in process.stdout:
             self._parse_line(line)
         for line in process.stderr:
+            if line.startswith("ERROR:"):
+                errors[:] = [line.strip()]
             self._parse_line(line)
 
     def _parse_line(self, line):

@@ -32,6 +32,7 @@ import urllib.request
 import urllib.error
 import ipaddress
 from collections import deque
+from .diagnostics import failure_kind
 from .transfer import redact_log
 from . import mirror_source, tls_backend
 
@@ -266,6 +267,10 @@ class AntiBotBlockedError(IOError):
     而不是显示一个无法理解的 HTTP 403。
     """
 
+    def __init__(self, message, *, http_status=None):
+        super().__init__(message)
+        self.http_status = http_status
+
 
 def split_stem_ext(name):
     """把文件名切成 (主体, 扩展名)，双扩展名（.tar.gz 等）作为整体保留。"""
@@ -405,6 +410,7 @@ class DownloadTask:
         self.state = "idle"             # idle/probing/running/paused/merging/done/error/expired/cancelled
         self.total = None               # 文件总字节数（探测后可知）
         self.error = None               # 错误信息
+        self.failure_kind = None
         self.final_path = None          # 合并后的最终文件路径
 
         self._lock = threading.Lock()   # 进度统计锁
@@ -820,7 +826,7 @@ class DownloadTask:
             finally:
                 exc.close()
             if tls_backend.is_block_response(getattr(exc, "code", 0), getattr(exc, "headers", None), body):
-                raise AntiBotBlockedError(tls_backend.hint_text()) from None
+                raise AntiBotBlockedError(tls_backend.hint_text(), http_status=exc.code) from None
             raise
         total = None
         accept_ranges = False
@@ -1048,12 +1054,10 @@ class DownloadTask:
                 self._set_expired("下载源已过期或失效（%s）。请更新下载地址后"
                                   "从断点继续（已下载分片均保留）。" % describe_expiry(e))
             else:
-                self.error = str(e)
-                self._set_state("error")
+                self._set_error(e)
                 self._log("下载失败: %s" % self.error)
         except Exception as e:
-            self.error = str(e)
-            self._set_state("error")
+            self._set_error(e)
             self._log("下载失败: %s" % e)
 
     def _plan(self):
@@ -1186,13 +1190,19 @@ class DownloadTask:
             self.error = describe_expiry(expired)
             return "expired"
         if err is not None:
-            self.error = str(err)
-            self._set_state("error")
+            self._set_error(err)
             self._log("分片下载失败: %s（已保留分片，可稍后重试续传）" % err)
             return "error"
         return "ok"
 
     # -------------------- 下载源过期 / 自动续链 --------------------
+
+    def _set_error(self, error):
+        self.failure_kind = failure_kind(error)
+        self.error = str(error)
+        if isinstance(error, AntiBotBlockedError) and error.http_status is not None:
+            self.error = "HTTP %d · %s" % (error.http_status, self.error)
+        self._set_state("error")
 
     def _set_expired(self, msg):
         """进入「已过期」状态：保留分片，等待换新地址或配置续链命令。"""
