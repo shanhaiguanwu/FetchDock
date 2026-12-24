@@ -13,7 +13,9 @@ from .downloader import (
     DATA_SUFFIX, META_SUFFIX, PART_SUFFIX,
     hf_source_url, infer_filename, sanitize_filename, unique_filename, valid_download_url,
 )
-from .ui_theme import FONTS, PALETTES, Scrollbar, _titlebar
+from .queue_table import QueueOverlay
+from .raster import scaled
+from .ui_theme import FONTS, Scrollbar, Theme, style_tree, sync_titlebar
 
 
 @dataclass(frozen=True)
@@ -135,50 +137,65 @@ class BatchImportWindow(tk.Toplevel):
         self.preview_directory = ""
         self._shown_folder = ""
         self._fit_job = None
+        self._hover_item = None
         self.title("批量导入")
         self.transient(app)
         self.minsize(700, 465)
         self.geometry("940x650+%d+%d" % (app.winfo_rootx() + 48, app.winfo_rooty() + 64))
         self.bind("<Escape>", lambda _event: self.destroy())
 
-        content = ttk.Frame(self, padding=16)
-        content.pack(fill="both", expand=True)
-        ttk.Label(content, text="下载链接（每行一条）", style="Section.TLabel").pack(anchor="w", pady=(0, 6))
-        input_frame = ttk.Frame(content)
+        page = ttk.Frame(self, style="Page.TFrame", padding=20)
+        page.pack(fill="both", expand=True)
+        card = ttk.Frame(page, style="Card.TFrame", padding=16)
+        card.pack(fill="x")
+
+        header = ttk.Frame(card)
+        header.pack(fill="x", pady=(0, 12))
+        ttk.Label(header, text="批量导入", style="Section.TLabel").pack(anchor="w")
+        ttk.Label(header, text="每行一条链接，预览后勾选要加入队列的任务。",
+                  style="Muted.Small.TLabel").pack(anchor="w", pady=(4, 0))
+
+        ttk.Label(card, text="下载链接（每行一条）").pack(anchor="w", pady=(0, 6))
+        input_frame = ttk.Frame(card, style="TableInCard.TFrame", padding=scaled(card, 4))
         input_frame.pack(fill="x")
-        self.links = tk.Text(input_frame, height=5, width=1, font=FONTS["body"],
-                             wrap="none", relief="flat", borderwidth=0, padx=8, pady=6,
-                             undo=True, highlightthickness=1)
+        self.links = tk.Text(input_frame, height=5, width=1, font=FONTS["mono"],
+                             wrap="none", relief="flat", borderwidth=0, padx=10, pady=8,
+                             undo=True, highlightthickness=0)
         self.links.pack(side="left", fill="both", expand=True)
         scrollbar = Scrollbar(input_frame, orient="vertical", command=self.links.yview)
         scrollbar.pack(side="right", fill="y")
         self.links.configure(yscrollcommand=scrollbar.set)
-        self.set_theme(app.theme_mode)
 
-        folder_row = ttk.Frame(content)
+        folder_row = ttk.Frame(card)
         folder_row.pack(fill="x", pady=(10, 14))
         ttk.Label(folder_row, text="保存位置").pack(side="left", padx=(0, 8))
         self.directory = tk.StringVar(self, value=app._default_download_dir())
         ttk.Entry(folder_row, textvariable=self.directory).pack(side="left", fill="x", expand=True)
-        ttk.Button(folder_row, text="浏览…", command=self._choose_directory).pack(side="left", padx=(8, 0))
-        self.preview_button = ttk.Button(folder_row, text="预览", command=self._preview)
+        ttk.Button(folder_row, text="浏览…", style="Outline.TButton",
+                   command=self._choose_directory).pack(side="left", padx=(8, 0))
+        self.preview_button = ttk.Button(folder_row, text="预览", style="Primary.TButton",
+                                         command=self._preview)
         self.preview_button.pack(side="left", padx=(8, 0))
 
-        ttk.Label(content, text="文件名按链接预估 · 历史按文件名匹配 · 空格键切换勾选",
-                  style="Small.TLabel").pack(anchor="w", pady=(0, 5))
-        footer = ttk.Frame(content)
+        ttk.Label(card, text="文件名按链接预估 · 历史按文件名匹配 · 空格键切换勾选",
+                  style="Muted.Small.TLabel").pack(anchor="w", pady=(0, 5))
+        footer = ttk.Frame(card)
         footer.pack(side="bottom", fill="x", pady=(12, 0))
         self.status = tk.StringVar(self, value="粘贴链接后生成预览。")
-        ttk.Label(footer, textvariable=self.status, wraplength=395).pack(side="left", fill="x")
+        ttk.Label(footer, textvariable=self.status, style="Muted.Small.TLabel",
+                  wraplength=395).pack(side="left", fill="x")
         self.add_button = ttk.Button(footer, text="加入队列", style="Primary.TButton", command=self._submit)
         self.add_button.pack(side="right")
-        ttk.Button(footer, text="关闭", command=self.destroy).pack(side="right", padx=(0, 8))
+        ttk.Button(footer, text="关闭", style="Ghost.TButton",
+                   command=self.destroy).pack(side="right", padx=(0, 8))
         self.add_button.state(["disabled"])
 
-        table = ttk.Frame(content)
-        table.pack(fill="both", expand=True)
+        table = ttk.Frame(card, style="TableInCard.TFrame", padding=scaled(card, 4))
+        table.pack(fill="x")
+        table.columnconfigure(0, weight=1)
+        table.rowconfigure(0, weight=1)
         self.tree = ttk.Treeview(table, columns=("checked", "filename", "folder", "notice"),
-                                 show="headings", selectmode="browse", style="History.Treeview", height=5)
+                                 show="headings", selectmode="browse", height=5)
         self._table_font = Font(self, font=FONTS["body"])
         for column, title, width, minimum, stretch in (
             ("checked", "加入", 54, 54, False),
@@ -186,20 +203,49 @@ class BatchImportWindow(tk.Toplevel):
             ("folder", "保存位置", 370, 200, True),
             ("notice", "提示", 216, 192, True),
         ):
-            anchor = "center" if column == "checked" else "w"
-            self.tree.heading(column, text=title, anchor=anchor)
-            self.tree.column(column, width=width, minwidth=minimum, stretch=stretch, anchor=anchor)
+            self.tree.heading(column, text=title, anchor="w")
+            self.tree.column(column, width=width, minwidth=minimum, stretch=stretch, anchor="w")
         scroll = Scrollbar(table, orient="vertical", command=self.tree.yview)
-        self.tree.configure(yscrollcommand=scroll.set)
-        scroll.pack(side="right", fill="y")
-        self.tree.pack(side="left", fill="both", expand=True)
+        self.tree.grid(row=0, column=0, sticky="nsew")
+        scroll.grid(row=0, column=1, sticky="ns")
+        self.overlay = QueueOverlay(
+            self.tree, theme=Theme(app.theme_mode), row_meta=lambda _item: None,
+            columns=[("checked", "check", "w"), ("filename", "text", "w"),
+                     ("folder", "text", "w"), ("notice", "notice", "w")],
+            hover=lambda: self._hover_item,
+            checked=lambda iid: (iid in self.checked) if self.rows[iid].can_add else None)
+        self.tree.configure(yscrollcommand=self._scrolled(scroll))
         self.tree.bind("<Button-1>", self._click_checkbox)
+        # The overlay cannot forward <Double-Button-1> (event_generate rejects
+        # the Double modifier); drop it so a double click stays silent.
+        self.overlay.canvas.unbind("<Double-Button-1>")
+        self.tree.bind("<<TreeviewSelect>>", lambda _event: self.overlay.redraw(), add="+")
         self.tree.bind("<Configure>", self._schedule_folder_fit)
         self.tree.bind("<ButtonRelease-1>", self._schedule_folder_fit)
         self.tree.bind("<space>", self._toggle_focused)
+        self.tree.bind("<Motion>", self._on_motion)
+        self.tree.bind("<Leave>", self._on_leave)
         self.links.bind("<<Modified>>", self._links_changed)
         self.directory.trace_add("write", self._invalidate)
+        self.set_theme(app.theme_mode)
         self.links.focus_set()
+
+    def _scrolled(self, scrollbar):
+        def scrolled(*args):
+            scrollbar.set(*args)
+            self.overlay.redraw()
+        return scrolled
+
+    def _on_motion(self, event):
+        row = self.tree.identify_row(event.y)
+        if row != self._hover_item:
+            self._hover_item = row or None
+            self.overlay.redraw()
+
+    def _on_leave(self, _event):
+        if self._hover_item is not None:
+            self._hover_item = None
+            self.overlay.redraw()
 
     def destroy(self):
         if self._fit_job is not None:
@@ -207,12 +253,14 @@ class BatchImportWindow(tk.Toplevel):
         super().destroy()
 
     def set_theme(self, mode):
-        bg, fg = PALETTES[mode]
-        self.configure(bg=bg)
-        self.links.configure(bg=bg, fg=fg, insertbackground=fg, highlightbackground=fg,
-                             highlightcolor=fg, selectbackground=fg, selectforeground=bg)
-        if os.name == "nt":
-            self.after_idle(lambda: _titlebar(self, mode))
+        t = self._theme = Theme(mode)
+        self.configure(bg=t.background)
+        self.links.configure(background=t.card, foreground=t.foreground, insertbackground=t.foreground,
+                             selectbackground=t.primary, selectforeground=t.primary_foreground)
+        style_tree(self.tree, t)
+        self.overlay.theme = t
+        self.overlay.redraw()
+        sync_titlebar(self, mode)
 
     def _choose_directory(self):
         directory = filedialog.askdirectory(initialdir=self.directory.get(), parent=self)
@@ -225,12 +273,14 @@ class BatchImportWindow(tk.Toplevel):
             self._invalidate()
 
     def _invalidate(self, *_args):
+        self.tree.delete(*self.tree.get_children())
         self.preview_directory = ""
         self.rows.clear()
         self.checked.clear()
-        self.tree.delete(*self.tree.get_children())
         self.add_button.state(["disabled"])
         self.status.set("点击「预览」检查链接和保存位置。")
+        self.tree.configure(height=1)
+        self.overlay.redraw()
 
     def _read_preview(self):
         folder = self.directory.get().strip()
@@ -256,15 +306,17 @@ class BatchImportWindow(tk.Toplevel):
         self._show_rows(folder, rows, {key for key, row in rows.items() if row.can_add and not row.notices})
 
     def _show_rows(self, folder, rows, checked):
-        self.preview_directory, self.rows, self.checked = folder, rows, checked
         self.tree.delete(*self.tree.get_children())
+        self.preview_directory, self.rows, self.checked = folder, rows, checked
         self._shown_folder = self._compact_folder()
         for key, row in rows.items():
             name = row.filename or ("下载时确定" if row.kind else "第 %d 行" % row.line)
             self.tree.insert("", "end", iid=key, values=(
-                self._check_text(key), name, self._shown_folder if row.kind else "", " · ".join(row.notices),
+                "", name, self._shown_folder if row.kind else "", " · ".join(row.notices),
             ))
+        self.tree.configure(height=max(1, min(len(rows), 8)))
         self._update_status()
+        self.overlay.redraw()
 
     def _compact_folder(self):
         folder = self.preview_directory
@@ -292,11 +344,7 @@ class BatchImportWindow(tk.Toplevel):
             for key, row in self.rows.items():
                 if row.kind:
                     self.tree.set(key, "folder", folder)
-
-    def _check_text(self, key):
-        if not self.rows[key].can_add:
-            return "—"
-        return "■" if key in self.checked else "□"
+            self.overlay.redraw()
 
     def _update_status(self):
         count = len(self.checked)
@@ -319,8 +367,8 @@ class BatchImportWindow(tk.Toplevel):
                 self.checked.remove(key)
             else:
                 self.checked.add(key)
-            self.tree.set(key, "checked", self._check_text(key))
             self._update_status()
+            self.overlay.redraw()
         return "break"
 
     def _submit(self):

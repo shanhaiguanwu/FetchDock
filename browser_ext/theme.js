@@ -9,7 +9,7 @@
 
   function apply(theme) {
     root.dataset.theme = theme === "light" ? "light" : "dark";
-    button.textContent = root.dataset.theme === "light" ? "切换到浅黑" : "切换到象牙白";
+    button.textContent = root.dataset.theme === "light" ? "切换到深色" : "切换到浅色";
   }
 
   let observedChange = false;

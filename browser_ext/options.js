@@ -68,4 +68,29 @@
         (response && response.error || "启动失败，请检查本机启动器安装。");
     });
   });
+
+  // 复制按钮：只读取只读输入框的当前值，不参与任何保存逻辑
+  Array.prototype.forEach.call(document.querySelectorAll("[data-copy]"), function (button) {
+    button.addEventListener("click", function () {
+      var field = document.getElementById(button.dataset.copy);
+      if (!field) return;
+      var label = button.textContent;
+      function done() {
+        button.textContent = "已复制";
+        setTimeout(function () { button.textContent = label; }, 1200);
+      }
+      function fallback() {
+        try {
+          field.focus();
+          field.select();
+          if (document.execCommand && document.execCommand("copy")) done();
+        } catch (_) { /* 复制失败时按钮保持原样 */ }
+      }
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(field.value).then(done, fallback);
+      } else {
+        fallback();
+      }
+    });
+  });
 })();

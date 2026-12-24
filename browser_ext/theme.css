@@ -1,81 +1,512 @@
+/*
+ * FetchDock 扩展 · 共享主题
+ * ============================================================
+ * shadcn/ui（zinc 基色 + 蓝色主色）设计语言，纯 CSS：
+ * 无构建步骤、无外部资源（扩展 CSP 不允许 CDN 字体/脚本）。
+ * 深色是默认 :root，浅色由 theme.js 写入 :root[data-theme="light"]。
+ *
+ * 深色专有规则一律写成 :where(:root:not([data-theme="light"])) …，
+ * 这样它们的优先级与浅色规则相同、只靠书写顺序生效，组件变体不会被覆盖。
+ */
+
 :root {
-  --background: #242424;
-  --foreground: #fffff0;
-  --control-radius: 9px;
-  --panel-radius: 15px;
+  --background: #09090b;
+  --foreground: #fafafa;
+  --card: #18181b;
+  --card-foreground: #fafafa;
+  --popover: #18181b;
+  --popover-foreground: #fafafa;
+  --primary: #2f6df6;
+  --primary-foreground: #ffffff;
+  --secondary: #27272a;
+  --secondary-foreground: #fafafa;
+  --muted: #27272a;
+  --muted-foreground: #a1a1aa;
+  --accent: #27272a;
+  --accent-foreground: #fafafa;
+  --destructive: #f87171;
+  --border: rgba(255, 255, 255, .10);
+  --input: rgba(255, 255, 255, .15);
+  --ring: #71717a;
+  --success: #4ade80;
+  --radius: .625rem;
+
+  /* 派生圆角与尺寸 */
+  --radius-md: calc(var(--radius) * .8);    /* 8px  · sm 控件 */
+  --radius-lg: var(--radius);               /* 10px · 默认控件 */
+  --radius-xl: calc(var(--radius) * 1.4);   /* 14px · 卡片 */
+  --control-h: 32px;
+  --control-h-sm: 28px;
+  --ring-shadow: 0 0 0 3px color-mix(in srgb, var(--ring) 50%, transparent);
+  --card-shadow: 0 0 0 1px color-mix(in srgb, var(--foreground) 10%, transparent),
+    0 1px 3px color-mix(in srgb, var(--foreground) 6%, transparent);
+
   color-scheme: dark;
 }
 
 :root[data-theme="light"] {
-  --background: #fffff0;
-  --foreground: #242424;
+  --background: #fafafa;
+  --foreground: #09090b;
+  --card: #ffffff;
+  --card-foreground: #09090b;
+  --popover: #ffffff;
+  --popover-foreground: #09090b;
+  --primary: #2563eb;
+  --primary-foreground: #ffffff;
+  --secondary: #f4f4f5;
+  --secondary-foreground: #18181b;
+  --muted: #f4f4f5;
+  --muted-foreground: #71717a;
+  --accent: #f4f4f5;
+  --accent-foreground: #18181b;
+  --destructive: #dc2626;
+  --border: #e4e4e7;
+  --input: #e4e4e7;
+  --ring: #a1a1aa;
+  --success: #15803d;
+  --radius: .625rem;
+
   color-scheme: light;
 }
 
-* { box-sizing: border-box; }
+/* ---------------------------------------------------------------- 基础 */
+
+*, *::before, *::after { box-sizing: border-box; }
+
+[hidden] { display: none !important; }
+
+html { -webkit-text-size-adjust: 100%; }
 
 body {
   margin: 0;
   background: var(--background);
   color: var(--foreground);
-  font: 14px/1.55 "Microsoft YaHei", "Segoe UI", system-ui, sans-serif;
+  font-family: "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif;
+  font-size: 14px;
+  line-height: 1.5;
+  accent-color: var(--primary);
+  caret-color: var(--primary);
+  -webkit-font-smoothing: antialiased;
 }
 
-::selection { color: var(--background); background: var(--foreground); }
-::-webkit-scrollbar { width: 12px; height: 12px; }
-::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: var(--background); }
+h1, h2, h3, p { margin: 0; }
+
+::selection { background: var(--primary); color: var(--primary-foreground); }
+
+/* 细圆角滚动条，无箭头 */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--foreground) 22%, transparent) transparent;
+}
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
 ::-webkit-scrollbar-thumb {
-  background: var(--foreground);
-  border: 3px solid var(--background);
-  border-radius: var(--control-radius);
+  background: color-mix(in srgb, var(--foreground) 22%, transparent);
+  border: 2px solid transparent;
+  border-radius: 999px;
+  background-clip: content-box;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--foreground) 36%, transparent);
+  background-clip: content-box;
+}
+::-webkit-scrollbar-button { display: none; }
+
+:focus-visible {
+  outline: none;
+  border-color: var(--ring);
+  box-shadow: var(--ring-shadow);
 }
 
-:where(button, input) {
-  color: var(--foreground);
+/* ---------------------------------------------------------------- 按钮 */
+
+button, .btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  flex: none;
+  height: var(--control-h);
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
   background: var(--background);
-  font: inherit;
-  border: 1px solid var(--foreground);
-  border-radius: var(--control-radius);
-}
-
-:where(button) { cursor: pointer; padding: 7px 13px; }
-:where(button):hover:not(:disabled), .primary {
-  color: var(--background);
-  background: var(--foreground);
-}
-.primary:hover:not(:disabled) {
   color: var(--foreground);
-  background: var(--background);
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color .12s ease, border-color .12s ease,
+    box-shadow .12s ease, color .12s ease, transform .06s ease;
 }
-:where(button):disabled { cursor: default; border-style: dashed; }
 
-:where(button, input, a):focus-visible {
-  outline: 2px solid var(--foreground);
-  outline-offset: 2px;
+/* outline 是裸 <button> 的默认外观；深色下用 input 混色 */
+:where(:root:not([data-theme="light"])) :is(button, .btn) {
+  background: color-mix(in srgb, var(--input) 30%, transparent);
+  border-color: var(--input);
+}
+:is(button, .btn):hover:not(:disabled) { background: var(--muted); }
+:where(:root:not([data-theme="light"])) :is(button, .btn):hover:not(:disabled) {
+  background: color-mix(in srgb, var(--input) 50%, transparent);
 }
 
-:where(input:not([type="checkbox"])) { padding: 8px 11px; }
-::placeholder { color: var(--foreground); opacity: 1; }
-input[type="search"]::-webkit-search-cancel-button { appearance: none; }
+:is(button, .btn):active:not(:disabled) { transform: translateY(1px); }
+:is(button, .btn):disabled { opacity: .5; cursor: default; }
+
+/* default / primary */
+.btn-default, button.primary, .btn-mini.primary {
+  background: var(--primary);
+  border-color: transparent;
+  color: var(--primary-foreground);
+}
+:where(:root:not([data-theme="light"])) :is(.btn-default, button.primary, .btn-mini.primary) {
+  background: var(--primary);
+  border-color: transparent;
+}
+:is(.btn-default, button.primary, .btn-mini.primary):hover:not(:disabled) {
+  background: color-mix(in srgb, var(--primary) 80%, transparent);
+}
+:where(:root:not([data-theme="light"])) :is(.btn-default, button.primary, .btn-mini.primary):hover:not(:disabled) {
+  background: color-mix(in srgb, var(--primary) 80%, transparent);
+}
+
+/* secondary */
+.btn-secondary {
+  background: var(--secondary);
+  border-color: transparent;
+  color: var(--secondary-foreground);
+}
+:where(:root:not([data-theme="light"])) .btn-secondary { background: var(--secondary); }
+.btn-secondary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--secondary) 95%, var(--foreground));
+}
+:where(:root:not([data-theme="light"])) .btn-secondary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--secondary) 95%, var(--foreground));
+}
+
+/* ghost */
+.btn-ghost { background: transparent; border-color: transparent; }
+:where(:root:not([data-theme="light"])) .btn-ghost { background: transparent; border-color: transparent; }
+.btn-ghost:hover:not(:disabled) { background: var(--muted); }
+:where(:root:not([data-theme="light"])) .btn-ghost:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--muted) 50%, transparent);
+}
+
+/* destructive */
+.btn-destructive {
+  background: color-mix(in srgb, var(--destructive) 10%, transparent);
+  border-color: transparent;
+  color: var(--destructive);
+}
+:where(:root:not([data-theme="light"])) .btn-destructive {
+  background: color-mix(in srgb, var(--destructive) 20%, transparent);
+}
+.btn-destructive:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--destructive) 20%, transparent);
+}
+:where(:root:not([data-theme="light"])) .btn-destructive:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--destructive) 30%, transparent);
+}
+
+/* link */
+.btn-link {
+  height: auto;
+  padding: 0;
+  border-color: transparent;
+  background: transparent;
+  color: var(--primary);
+}
+:where(:root:not([data-theme="light"])) .btn-link { background: transparent; border-color: transparent; }
+.btn-link:hover:not(:disabled) { background: transparent; text-decoration: underline; }
+:where(:root:not([data-theme="light"])) .btn-link:hover:not(:disabled) { background: transparent; }
+
+/* 尺寸 */
+.btn-sm, .btn-mini {
+  height: var(--control-h-sm);
+  padding: 0 8px;
+  border-radius: var(--radius-md);
+  font-size: 13px;
+}
+.btn-icon { width: var(--control-h); padding: 0; }
+.btn-icon.btn-sm, .btn-icon.btn-mini { width: var(--control-h-sm); }
+
+/* ---------------------------------------------------------------- 输入 */
+
+input:not([type="checkbox"]):not([type="radio"]), select, textarea {
+  height: var(--control-h);
+  min-width: 0;
+  padding: 0 10px;
+  border: 1px solid var(--input);
+  border-radius: var(--radius-lg);
+  background: transparent;
+  color: var(--foreground);
+  font-family: inherit;
+  font-size: 14px;
+  line-height: 1.4;
+  transition: border-color .12s ease, box-shadow .12s ease, background-color .12s ease;
+}
+input:not([type="checkbox"]):not([type="radio"]), textarea { width: 100%; }
+:where(:root:not([data-theme="light"])) :is(input:not([type="checkbox"]):not([type="radio"]), select, textarea) {
+  background: color-mix(in srgb, var(--input) 30%, transparent);
+}
+:is(input:not([type="checkbox"]):not([type="radio"]), select, textarea):disabled {
+  opacity: .5;
+  cursor: default;
+}
+::placeholder { color: var(--muted-foreground); opacity: 1; }
+input[type="search"]::-webkit-search-cancel-button { -webkit-appearance: none; appearance: none; }
+input:not([type="checkbox"]):not([type="radio"])[readonly] {
+  font-family: Consolas, "Cascadia Mono", monospace;
+  font-size: 13px;
+}
+
+textarea { height: auto; padding: 8px 10px; resize: vertical; }
+
+/* Select：去掉原生箭头，用 CSS 画的 chevron */
+.select-wrap { position: relative; display: inline-flex; flex: none; min-width: 0; }
+.select-wrap > select {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  padding-right: 28px;
+}
+.select-wrap::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  right: 11px;
+  width: 6px;
+  height: 6px;
+  margin-top: -5px;
+  border-right: 1.5px solid var(--muted-foreground);
+  border-bottom: 1.5px solid var(--muted-foreground);
+  transform: rotate(45deg);
+  pointer-events: none;
+}
+.select-wrap:has(> select[hidden]) { display: none; }
+
+/* ---------------------------------------------------------------- 复选框 */
 
 input[type="checkbox"] {
+  -webkit-appearance: none;
   appearance: none;
   display: grid;
   place-content: center;
   flex: none;
-  width: 17px;
-  height: 17px;
-  margin: 3px 0 0;
-  border-radius: 5px;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  border: 1px solid var(--input);
+  border-radius: 4px;
+  background: transparent;
   cursor: pointer;
+  transition: background-color .12s ease, border-color .12s ease, box-shadow .12s ease;
 }
-input[type="checkbox"]:checked { background: var(--foreground); }
+input[type="checkbox"]:checked {
+  background: var(--primary);
+  border-color: var(--primary);
+}
 input[type="checkbox"]:checked::after {
   content: "";
-  width: 8px;
-  height: 5px;
-  border: solid var(--background);
-  border-width: 0 0 2px 2px;
-  transform: translateY(-1px) rotate(-45deg);
+  width: 10px;
+  height: 10px;
+  background: #fff;
+  /* CSS 画的对勾，不依赖字体字形 */
+  clip-path: polygon(14% 44%, 0 65%, 50% 100%, 100% 16%, 80% 0%, 43% 62%);
 }
-input[type="checkbox"]:disabled { cursor: default; border-style: dashed; }
+input[type="checkbox"]:disabled { opacity: .5; cursor: default; }
+
+/* ---------------------------------------------------------------- 开关 */
+
+input[type="checkbox"].switch {
+  position: relative;
+  display: block;
+  width: 32px;
+  height: 18.4px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: var(--input);
+}
+:where(:root:not([data-theme="light"])) input[type="checkbox"].switch {
+  background: color-mix(in srgb, var(--input) 80%, transparent);
+}
+input[type="checkbox"].switch::after {
+  content: "";
+  position: absolute;
+  top: 1.2px;
+  left: 1.2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--background);
+  clip-path: none;
+  transition: transform .15s ease, background-color .15s ease;
+}
+:where(:root:not([data-theme="light"])) input[type="checkbox"].switch::after { background: var(--foreground); }
+input[type="checkbox"].switch:checked { background: var(--primary); }
+:where(:root:not([data-theme="light"])) input[type="checkbox"].switch:checked { background: var(--primary); }
+input[type="checkbox"].switch:checked::after {
+  transform: translateX(13.6px);
+  background: var(--primary-foreground);
+}
+
+/* ---------------------------------------------------------------- 徽标 */
+
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  height: 20px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: var(--primary);
+  color: var(--primary-foreground);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.badge-secondary { background: var(--secondary); color: var(--secondary-foreground); }
+.badge-outline { background: transparent; border-color: var(--border); color: var(--foreground); }
+.badge-destructive {
+  background: color-mix(in srgb, var(--destructive) 10%, transparent);
+  color: var(--destructive);
+}
+:where(:root:not([data-theme="light"])) .badge-destructive {
+  background: color-mix(in srgb, var(--destructive) 20%, transparent);
+}
+
+/* 状态徽标：文字前 6px 圆点 */
+.badge.dot::before {
+  content: "";
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.badge.dot-primary::before { background: var(--primary); }
+.badge.dot-success::before { background: var(--success); }
+.badge.dot-destructive::before { background: var(--destructive); }
+.badge.dot-muted::before { background: var(--muted-foreground); }
+
+/* ---------------------------------------------------------------- 卡片 */
+
+.card {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 16px;
+  border-radius: var(--radius-xl);
+  background: var(--card);
+  color: var(--card-foreground);
+  box-shadow: var(--card-shadow);
+}
+.card-header { display: flex; flex-direction: column; gap: 4px; }
+.card-title { font-size: 16px; font-weight: 500; line-height: 1.4; }
+.card-description { font-size: 14px; color: var(--muted-foreground); }
+.card-content { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+.card-footer {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin: 0 -16px -16px;
+  padding: 16px;
+  border-top: 1px solid var(--border);
+  border-radius: 0 0 var(--radius-xl) var(--radius-xl);
+  background: color-mix(in srgb, var(--muted) 50%, transparent);
+}
+
+.separator { height: 1px; border: 0; margin: 0; background: var(--border); }
+
+/* ---------------------------------------------------------------- 进度条 */
+
+.progress {
+  height: 8px;
+  border-radius: 999px;
+  background: var(--muted);
+  overflow: hidden;
+}
+.progress-sm { height: 4px; }
+.progress-bar {
+  height: 100%;
+  border-radius: inherit;
+  background: var(--primary);
+  transition: width .3s ease;
+}
+
+/* ---------------------------------------------------------------- 表格 */
+
+table { width: 100%; border-collapse: collapse; font-size: 14px; }
+th, td { padding: 8px; text-align: left; }
+thead th {
+  height: 40px;
+  padding: 0 8px;
+  font-weight: 500;
+  color: var(--foreground);
+  border-bottom: 1px solid var(--border);
+}
+tbody tr { border-bottom: 1px solid var(--border); }
+tbody tr:hover { background: color-mix(in srgb, var(--muted) 50%, transparent); }
+tbody tr[aria-selected="true"] { background: var(--muted); }
+
+/* ---------------------------------------------------------------- 标签页 */
+
+.tabs-list {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: var(--control-h);
+  padding: 3px;
+  border-radius: var(--radius-lg);
+  background: var(--muted);
+}
+.tabs-trigger {
+  height: 26px;
+  padding: 4px 6px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: 14px;
+  font-weight: 500;
+}
+.tabs-trigger[aria-selected="true"], .tabs-trigger.is-active {
+  background: var(--background);
+  color: var(--foreground);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--foreground) 12%, transparent);
+}
+
+/* ---------------------------------------------------------------- 提示 */
+
+[data-tooltip] { position: relative; }
+[data-tooltip]:hover::after, [data-tooltip]:focus-visible::after {
+  content: attr(data-tooltip);
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 6px 12px;
+  border-radius: 8px;
+  background: var(--foreground);
+  color: var(--background);
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.4;
+  white-space: nowrap;
+  pointer-events: none;
+  z-index: 30;
+}
+
+/* ---------------------------------------------------------------- 排版工具 */
+
+.muted { color: var(--muted-foreground); }
+.helper { font-size: 12px; color: var(--muted-foreground); }
+.nums { font-variant-numeric: tabular-nums; }

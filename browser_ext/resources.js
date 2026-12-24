@@ -88,10 +88,21 @@
 
     var info = document.createElement("div");
     info.className = "task-info";
+    var head = document.createElement("div");
+    head.className = "task-head";
     var name = document.createElement("div");
     name.className = "task-name";
     name.textContent = t.name || "（未命名）";
     name.title = t.name || "";
+    head.appendChild(name);
+    var stateLabel = STATE_LABEL[t.state] || t.state || "";
+    if (stateLabel) {
+      var state = document.createElement("span");
+      state.className = "badge badge-outline dot task-state";
+      state.dataset.state = t.state || "idle";
+      state.textContent = stateLabel;
+      head.appendChild(state);
+    }
     var bar = document.createElement("div");
     bar.className = "task-bar";
     var fill = document.createElement("div");
@@ -104,7 +115,7 @@
       (t.total ? " · " + S.formatSize(t.downloaded || 0) + " / " + S.formatSize(t.total) :
         (t.downloaded ? " · " + S.formatSize(t.downloaded) : "")) +
       (t.speed && t.state === "running" ? " · " + S.formatSize(t.speed) + "/s" : "");
-    info.appendChild(name);
+    info.appendChild(head);
     info.appendChild(bar);
     info.appendChild(meta);
     if (t.error) {
@@ -294,8 +305,19 @@
     var cnt = document.createElement("span");
     cnt.className = "count";
     cnt.textContent = arr.length + " 项";
+    var all = document.createElement("button");
+    all.type = "button";
+    all.className = "btn btn-ghost btn-sm group-all";
+    all.textContent = "本组全选";
+    all.addEventListener("click", function () {
+      for (var k = 0; k < arr.length; k++) {
+        if (!arr[k]._uncertain) arr[k]._checked = true;
+      }
+      render();
+    });
     head.appendChild(h2);
     head.appendChild(cnt);
+    head.appendChild(all);
     sec.appendChild(head);
 
     for (var j = 0; j < arr.length; j++) {
@@ -352,7 +374,45 @@
     row.appendChild(cb);
     row.appendChild(info);
     row.appendChild(meta);
+
+    var copy = document.createElement("button");
+    copy.type = "button";
+    copy.className = "btn btn-outline btn-sm item-copy";
+    copy.textContent = "复制";
+    copy.title = "复制链接地址";
+    copy.addEventListener("click", function (event) {
+      event.preventDefault();   // 不触发外层 label 的勾选行为
+      copyText(it.url, copy);
+    });
+    row.appendChild(copy);
     return row;
+  }
+
+  /** 复制文本到剪贴板，按钮短暂显示「已复制」；失败时保持原样。 */
+  function copyText(text, button) {
+    var label = button.textContent;
+    function done() {
+      button.textContent = "已复制";
+      setTimeout(function () { button.textContent = label; }, 1200);
+    }
+    function fallback() {
+      try {
+        var area = document.createElement("textarea");
+        area.value = text;
+        area.setAttribute("readonly", "");
+        area.style.position = "fixed";
+        area.style.opacity = "0";
+        document.body.appendChild(area);
+        area.select();
+        if (document.execCommand("copy")) done();
+        document.body.removeChild(area);
+      } catch (_) { /* 复制失败时按钮保持原样 */ }
+    }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(done, fallback);
+    } else {
+      fallback();
+    }
   }
 
   function setCheckedAll(v) {

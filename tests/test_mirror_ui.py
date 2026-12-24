@@ -354,7 +354,7 @@ class SwitchToMirrorTests(unittest.TestCase):
         task = _task()
         app.tasks = [task]
         with patch.object(app, "_switch_to_mirror", wraps=app._switch_to_mirror), \
-                patch("fetchdock.gui.messagebox.showerror") as show:
+                patch("fetchdock.gui.show_message") as show:
             app._switch_to_mirror(task, "not a url")
         show.assert_called_once()
 
@@ -533,9 +533,11 @@ class GuiStartupTests(unittest.TestCase):
         self.assertFalse(app._auto_mirror_enabled())
 
     def test_mirror_settings_page_is_registered(self):
+        from fetchdock import gui as gui_module
+
         app = self._launch({"dir": ".", "proxy": "direct", "threads": 3})
-        self.assertIn("mirror", app._settings_pages)
-        self.assertEqual(app._settings_nav_titles["mirror"], "镜像测速")
+        self.assertIn("mirror", app._pages)
+        self.assertEqual(gui_module.PAGE_TITLES["mirror"], "镜像测速")
 
     def test_bridge_and_queue_continue_while_mirror_dialog_is_open(self):
         with self._app({"dir": ".", "proxy": "direct", "max_tasks": 2}) as app:

@@ -9,70 +9,127 @@
 </head>
 <body>
 <main class="options">
-  <header>
-    <h1>FetchDock 扩展设置</h1>
-    <button id="theme-toggle" type="button" disabled>切换到象牙白</button>
+  <header class="page-head">
+    <div class="page-head-text">
+      <h1>FetchDock 扩展设置</h1>
+      <p class="page-sub">修改后自动保存，立即生效。</p>
+    </div>
+    <button id="theme-toggle" class="btn btn-outline btn-sm" type="button" disabled>切换到浅色</button>
   </header>
-  <div class="sub">修改后自动保存，立即生效。</div>
-  <p>已内置 LinkSwift 网盘适配。停用旧用户脚本并刷新网盘页面后，可直接勾选文件推送，无需脚本管理器。</p>
-  <p>安装包版由桌面程序统一更新。首次升级到 2.0.2 请重新加载一次扩展；以后本地文件和桌面端版本一致时，扩展会自动重载。已有网页可能仍需刷新。</p>
 
-  <div class="opt">
-    <label class="destination" for="save-location">
-      <b>下载保存位置</b>
-      <select id="save-location" aria-describedby="save-location-note" disabled>
-        <option value="default">使用下载器默认目录</option>
-        <option value="ask">每次选择目录</option>
-      </select>
-    </label>
-    <p class="desc" id="save-location-note">逐次选择会打开 FetchDock 的文件夹对话框。批量发送时，同一批文件共用所选目录。</p>
-  </div>
+  <section class="card">
+    <div class="card-header">
+      <h2 class="card-title">关于这个扩展</h2>
+    </div>
+    <div class="card-content prose">
+      <p>已内置 LinkSwift 网盘适配。停用旧用户脚本并刷新网盘页面后，可直接勾选文件推送，无需脚本管理器。</p>
+      <p>安装包版由桌面程序统一更新。首次升级到 2.0.2 请重新加载一次扩展；以后本地文件和桌面端版本一致时，扩展会自动重载。已有网页可能仍需刷新。</p>
+    </div>
+  </section>
 
-  <div class="opt">
-    <label>
-      <input type="checkbox" id="capture-downloads" disabled>
-      <span>
-        <b>自动接管浏览器下载</b><br>
-        <span class="desc">将可直接下载的压缩包、模型、文档和媒体交给 FetchDock，并使用上面的保存位置设置。桌面端无法接收时由浏览器继续。</span>
-      </span>
-    </label>
-    <span id="capture-status" role="status"></span>
-  </div>
+  <section class="card">
+    <div class="card-header">
+      <h2 class="card-title">下载</h2>
+      <p class="card-description">保存位置、浏览器下载接管与安全检查。</p>
+    </div>
+    <div class="card-content rows">
+      <div class="row row--stack">
+        <div class="row-text">
+          <label class="row-title" for="save-location">下载保存位置</label>
+          <p class="row-desc" id="save-location-note">逐次选择会打开 FetchDock 的文件夹对话框。批量发送时，同一批文件共用所选目录。</p>
+        </div>
+        <div class="row-control">
+          <span class="select-wrap">
+            <select id="save-location" aria-describedby="save-location-note" disabled>
+              <option value="default">使用下载器默认目录</option>
+              <option value="ask">每次选择目录</option>
+            </select>
+          </span>
+        </div>
+      </div>
 
-  <div class="opt">
-    <label>
-      <input type="checkbox" id="send-cookies">
-      <span>
-        <b>发送任务时附带浏览器 Cookie（登录状态）</b><br>
-        <span class="desc">
-          很多站点（论坛附件、网盘直链）需要登录才能下载，带上 Cookie 才能成功。
-          Cookie 经本机下载器用于向目标站点下载；未完成任务的恢复文件会保存这些凭据，请勿分享。
-        </span>
-      </span>
-    </label>
-  </div>
+      <hr class="separator">
 
-  <div class="opt">
-    <label>
-      <input type="checkbox" id="precheck">
-      <span>
-        <b>对「下载此链接」做安全检查</b><br>
-        <span class="desc">
-          下载器在探测链接时会识别普通网页，并在队列中提示。关闭后也可以保存网页。
-        </span>
-      </span>
-      <span id="saved">已保存 ✓</span>
-    </label>
-  </div>
-  <div class="opt">
-    <label><input type="checkbox" id="auto-start"><span><b>提交任务时自动启动下载器</b><br>
-      <span class="desc">Windows 安装包可注册 Edge / Chrome 启动器。源码版或便携版可执行下方命令注册。</span></span></label>
-    <p>源码版（在下载器目录的终端执行）：</p>
-    <input id="install-command" readonly aria-label="启动器安装命令">
-    <p>安装包版（默认安装目录，在 PowerShell 执行；自定义安装位置时请替换路径）：</p>
-    <input id="install-command-packaged" readonly aria-label="安装包版启动器命令">
-    <p><button id="start-downloader" class="primary">启动 / 连接下载器</button> <span id="launch-status" role="status"></span></p>
-  </div>
+      <div class="row">
+        <div class="row-text">
+          <label class="row-title" for="capture-downloads">自动接管浏览器下载</label>
+          <p class="row-desc">将可直接下载的压缩包、模型、文档和媒体交给 FetchDock，并使用上面的保存位置设置。桌面端无法接收时由浏览器继续。</p>
+          <p class="row-status" id="capture-status" role="status"></p>
+        </div>
+        <div class="row-control">
+          <input class="switch" type="checkbox" id="capture-downloads" disabled>
+        </div>
+      </div>
+
+      <hr class="separator">
+
+      <div class="row">
+        <div class="row-text">
+          <label class="row-title" for="send-cookies">发送任务时附带浏览器 Cookie（登录状态）</label>
+          <p class="row-desc">很多站点（论坛附件、网盘直链）需要登录才能下载，带上 Cookie 才能成功。Cookie 经本机下载器用于向目标站点下载；未完成任务的恢复文件会保存这些凭据，请勿分享。</p>
+        </div>
+        <div class="row-control">
+          <input class="switch" type="checkbox" id="send-cookies">
+        </div>
+      </div>
+
+      <hr class="separator">
+
+      <div class="row">
+        <div class="row-text">
+          <label class="row-title" for="precheck">对「下载此链接」做安全检查</label>
+          <p class="row-desc">下载器在探测链接时会识别普通网页，并在队列中提示。关闭后也可以保存网页。</p>
+        </div>
+        <div class="row-control">
+          <input class="switch" type="checkbox" id="precheck">
+        </div>
+      </div>
+    </div>
+    <div class="card-footer">
+      <span class="helper">以上选项改动后立即写入浏览器同步存储。</span>
+      <span id="saved" class="badge badge-secondary">已保存</span>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="card-header">
+      <h2 class="card-title">下载器</h2>
+      <p class="card-description">启动方式与本机启动器注册命令。</p>
+    </div>
+    <div class="card-content rows">
+      <div class="row">
+        <div class="row-text">
+          <label class="row-title" for="auto-start">提交任务时自动启动下载器</label>
+          <p class="row-desc">Windows 安装包可注册 Edge / Chrome 启动器。源码版或便携版可执行下方命令注册。</p>
+        </div>
+        <div class="row-control">
+          <input class="switch" type="checkbox" id="auto-start">
+        </div>
+      </div>
+
+      <hr class="separator">
+
+      <div class="field">
+        <label class="field-label" for="install-command">源码版（在下载器目录的终端执行）</label>
+        <div class="copy-row">
+          <input id="install-command" readonly aria-label="启动器安装命令">
+          <button class="btn btn-outline btn-sm copy-btn" type="button" data-copy="install-command">复制</button>
+        </div>
+      </div>
+
+      <div class="field">
+        <label class="field-label" for="install-command-packaged">安装包版（默认安装目录，在 PowerShell 执行；自定义安装位置时请替换路径）</label>
+        <div class="copy-row">
+          <input id="install-command-packaged" readonly aria-label="安装包版启动器命令">
+          <button class="btn btn-outline btn-sm copy-btn" type="button" data-copy="install-command-packaged">复制</button>
+        </div>
+      </div>
+    </div>
+    <div class="card-footer">
+      <button id="start-downloader" class="btn btn-default primary" type="button">启动 / 连接下载器</button>
+      <span id="launch-status" class="helper" role="status"></span>
+    </div>
+  </section>
 </main>
 
 <script src="theme.js"></script>
