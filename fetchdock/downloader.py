@@ -35,19 +35,29 @@ from collections import deque
 from .diagnostics import failure_kind
 from .transfer import redact_log
 from . import mirror_source, tls_backend
+from .download.errors import (
+    EXPIRY_HTTP_CODES, AntiBotBlockedError, CancelledError, PartialDownloadError,
+    RangeNotSupportedError, UrlExpiredError, _WorkerRetired, describe_expiry,
+    is_expiry_error, is_expiry_http_error,
+)
+from .download.filenames import (
+    DOUBLE_EXT_RE, ILLEGAL_CHARS, MAX_FILENAME_LENGTH, WINDOWS_RESERVED_NAMES,
+    infer_filename, parse_content_disposition, sanitize_filename, split_stem_ext,
+    unique_filename,
+)
+from .download.net import (
+    DEFAULT_UA, SOCKET_TIMEOUT, hf_source_url, http_open, is_loopback_or_private,
+    valid_download_url,
+)
+from .download.refresh import make_command_refresh, run_refresh_hook
 
 # ---------------------------------------------------------------------------
 # 常量
 # ---------------------------------------------------------------------------
 
-DEFAULT_UA = (
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-    "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
-)
 CHUNK_SIZE = 64 * 1024          # 读网络流块大小
 MIN_SPLIT_SIZE = 256 * 1024     # 动态拆分后每段至少保留的未下载字节数
 MAX_RETRY = 5                   # 单个分片最大重试次数
-SOCKET_TIMEOUT = 30             # 网络超时（秒）
 MAX_THREADS = 64                # 线程数上限
 MIN_THREADS = 1                 # 线程数下限
 META_SUFFIX = ".tdm.json"       # 断点续传元数据后缀
@@ -55,178 +65,9 @@ PART_SUFFIX = ".part"           # 旧版分片文件后缀（最终名 + .part.N
 DATA_SUFFIX = ".tdm.part"      # 单一数据文件：所有分片按偏移写入其中
 META_VERSION = 3                # 单文件偏移写入，进度仅在数据同步后提交
 
-# 视为「下载源可能已过期/失效」的 HTTP 状态码（401/403/404/410）
-EXPIRY_HTTP_CODES = (401, 403, 404, 410)
 EXPIRY_MAX_ATTEMPTS = 3         # 过期类错误的快速重试上限（之后走续链/换址流程）
 MAX_REFRESH_ROUNDS = 30         # 自动续链的最大轮数（防御性上限）
 MAX_REFRESH_STRIKES = 3         # 连续多轮续链均无数据进展时的放弃阈值
-
-ILLEGAL_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
-# Windows 不允许作为文件名主体的保留设备名（不带扩展名也拒绝）
-WINDOWS_RESERVED_NAMES = frozenset(
-    {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"}
-    | {prefix + digit for prefix in ("COM", "LPT") for digit in "123456789¹²³"})
-# 常见双扩展名归档：截断时把整段后缀当作扩展名保留
-DOUBLE_EXT_RE = re.compile(r"\.[A-Za-z0-9]{1,4}\.(?:bz2?|gz|lzma|lzo|xz|z|zst)$", re.IGNORECASE)
-MAX_FILENAME_LENGTH = 200
-
-
-class UrlExpiredError(Exception):
-    """下载源（链接）已过期或失效。"""
-
-
-def is_expiry_http_error(exc):
-    """HTTP 错误是否属于「链接可能已过期/失效」类。"""
-    return (isinstance(exc, urllib.error.HTTPError)
-            and exc.code in EXPIRY_HTTP_CODES)
-
-
-def is_expiry_error(exc):
-    """任意异常是否属于「链接可能已过期/失效」类。"""
-    return isinstance(exc, UrlExpiredError) or is_expiry_http_error(exc)
-
-
-def describe_expiry(exc):
-    """把过期类异常转成简短可读的原因文本。"""
-    if isinstance(exc, urllib.error.HTTPError):
-        reason = (getattr(exc, "reason", "") or "").strip()
-        return ("HTTP %d %s" % (exc.code, reason)).strip()
-    return str(exc) or exc.__class__.__name__
-
-
-def run_refresh_hook(hook, old_url, log=None):
-    """调用续链回调，返回新的下载地址；失败返回 None。"""
-    if hook is None:
-        return None
-    try:
-        new_url = hook(old_url)
-    except Exception as e:
-        if log:
-            log("续链命令执行失败: %s" % e)
-        return None
-    new_url = new_url.strip() if isinstance(new_url, str) else ""
-    if valid_download_url(new_url):
-        return new_url
-    if log:
-        log("续链命令未返回有效地址（需输出以 http:// 或 https:// 开头的地址）")
-    return None
-
-
-def make_command_refresh(command, timeout=180):
-    """把命令行封装成续链回调：取其 stdout 最后一行为新的下载地址。
-
-    命令经系统 shell 执行（Windows 为 cmd.exe）；旧地址通过环境变量
-    TDM_EXPIRED_URL 传入，便于脚本直接复用。
-    """
-    def _hook(old_url):
-        env = dict(os.environ)
-        env["TDM_EXPIRED_URL"] = old_url or ""
-        # Windows 下避免弹出黑色控制台小窗（GUI 场景静默执行）
-        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-        proc = subprocess.run(command, shell=True, capture_output=True,
-                              timeout=timeout, env=env, creationflags=flags)
-        out = (proc.stdout or b"").decode("utf-8", "replace")
-        lines = [ln.strip() for ln in out.splitlines() if ln.strip()]
-        if proc.returncode != 0:
-            err = (proc.stderr or b"").decode("utf-8", "replace").strip()
-            raise RuntimeError("续链命令退出码 %s：%s"
-                               % (proc.returncode, err[-200:] or "无错误输出"))
-        if lines and valid_download_url(lines[-1]):
-            return lines[-1]
-        return None
-    return _hook
-
-
-def valid_download_url(url):
-    if not isinstance(url, str) or re.search(r"[\x00-\x20\x7f]", url):
-        return False
-    try:
-        parsed = urllib.parse.urlsplit(url)
-        port = parsed.port
-        return (parsed.scheme in ("http", "https") and bool(parsed.hostname)
-                and not parsed.username and port != 0)
-    except ValueError:
-        return False
-
-
-def hf_source_url(url):
-    """只认明确的 HF 文件路径，保留原 revision；不猜测 CDN 地址的来源。"""
-    if not valid_download_url(url):
-        return None
-    parsed = urllib.parse.urlsplit(url)
-    if parsed.hostname != "huggingface.co" or parsed.scheme != "https" or parsed.port not in (None, 443):
-        return None
-    if not re.match(r"^/(?:datasets/|spaces/)?[^/]+/[^/]+/(?:blob|resolve)/[^/]+/.+", parsed.path):
-        return None
-    path = re.sub(r"^(/(?:datasets/|spaces/)?[^/]+/[^/]+)/blob/", r"\1/resolve/", parsed.path)
-    query = urllib.parse.parse_qsl(parsed.query, keep_blank_values=True)
-    query = [(key, value) for key, value in query if key != "download"]
-    query.append(("download", "true"))
-    return urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, path,
-                                    urllib.parse.urlencode(query), ""))
-
-
-def is_loopback_or_private(url):
-    """判断 URL 是否指向本机或内网地址（这类请求不应经过系统代理）。
-
-    覆盖：localhost、127.0.0.0/8、::1、10/8、172.16/12、192.168/16、169.254/16。
-    """
-    try:
-        host = (urllib.parse.urlsplit(url).hostname or "").strip().lower()
-    except Exception:
-        return False
-    if not host:
-        return False
-    if host == "localhost" or host.endswith(".localhost"):
-        return True
-    try:
-        ip = ipaddress.ip_address(host)
-    except ValueError:
-        return False
-    return ip.is_loopback or ip.is_private or ip.is_link_local
-
-
-def http_open(req, timeout=SOCKET_TIMEOUT, proxy=None, context=None):
-    """统一的 HTTP 请求入口：支持可选代理（形如 http://127.0.0.1:7897）。
-
-    proxy 为空时与 urllib.request.urlopen 行为一致（跟随系统 HTTP(S)_PROXY），
-    但**回环与内网地址例外**：这类请求总是直连，因为把 127.0.0.1 交给代理几乎
-    总是错的（本地测试服务、内网 NAS 等会因此失败）。
-    proxy="direct" 表示强制直连：不使用任何代理（忽略环境变量）。
-
-    若用户显式启用了可选的 TLS 指纹后端（tls_backend），优先走它；后端不可用
-    或请求失败时静默退回 urllib，保证默认行为完全不变。
-    """
-    url = req.full_url if hasattr(req, "full_url") else str(req)
-    if proxy is None and is_loopback_or_private(url):
-        proxy = "direct"                        # 本机/内网：绝不走系统代理
-    if tls_backend.enabled():
-        try:
-            return tls_backend.open_request(req, timeout=timeout, proxy=proxy)
-        except tls_backend.TlsBackendUnavailable:
-            pass                                    # 退回 urllib，不打断下载
-    if proxy == "direct":
-        handlers = [urllib.request.ProxyHandler({})]
-        if context is not None:
-            handlers.append(urllib.request.HTTPSHandler(context=context))
-        return urllib.request.build_opener(*handlers).open(req, timeout=timeout)
-    if not proxy and context is None:
-        return urllib.request.urlopen(req, timeout=timeout)
-    handlers = []
-    if proxy:
-        handlers.append(urllib.request.ProxyHandler({"http": proxy, "https": proxy}))
-    if context is not None:
-        handlers.append(urllib.request.HTTPSHandler(context=context))
-    opener = urllib.request.build_opener(*handlers)
-    return opener.open(req, timeout=timeout)
-
-class CancelledError(Exception):
-    """用户取消下载。"""
-
-
-class _WorkerRetired(Exception):
-    """线程上限降低，剩余区间交回调度。"""
-
 
 class FragmentSlots:
     """HLS/DASH 在分片边界应用线程上限。"""
@@ -250,105 +91,6 @@ class FragmentSlots:
         with self._condition:
             self._active -= 1
             self._condition.notify()
-
-
-class RangeNotSupportedError(Exception):
-    """服务器忽略 Range 请求（返回 200 整包）。"""
-
-
-class PartialDownloadError(Exception):
-    """分片未完整下载（短读）。"""
-
-
-class AntiBotBlockedError(IOError):
-    """站点返回反爬拦截页（Cloudflare 等），而不是真实内容。
-
-    单独成类是为了让界面能给出「启用 TLS 指纹伪装」的针对性提示，
-    而不是显示一个无法理解的 HTTP 403。
-    """
-
-    def __init__(self, message, *, http_status=None):
-        super().__init__(message)
-        self.http_status = http_status
-
-
-def split_stem_ext(name):
-    """把文件名切成 (主体, 扩展名)，双扩展名（.tar.gz 等）作为整体保留。"""
-    match = DOUBLE_EXT_RE.search(name)
-    if match:
-        return name[:match.start()], name[match.start():]
-    stem, ext = os.path.splitext(name)
-    if not stem:          # 只有扩展名（如 ".gitignore"）：整体视为无扩展名
-        return name, ""
-    return stem, ext
-
-
-def sanitize_filename(name):
-    """清洗文件名，生成 Windows/Linux 均可落盘的名字。
-
-    顺序：非法字符与路径分隔符替换为 _ -> 剥离控制符、首尾空白与结尾的点
-    -> 拒绝 . 与 .. -> 保留设备名前置 _ -> 限长并保留扩展名。
-    空结果返回 ""，由调用方决定兜底名。
-    """
-    # 先剥离首尾空白与控制符，避免被替换成 _ 后残留在两端
-    cleaned = (name or "").strip().rstrip(". ")
-    cleaned = ILLEGAL_CHARS.sub("_", cleaned).rstrip(". ")
-    if cleaned in ("", ".", ".."):
-        return ""
-    stem, ext = split_stem_ext(cleaned)
-    if cleaned.partition(".")[0].rstrip(" ").upper() in WINDOWS_RESERVED_NAMES:
-        cleaned, stem = "_" + cleaned, "_" + stem
-    if len(cleaned) > MAX_FILENAME_LENGTH:
-        keep = MAX_FILENAME_LENGTH - len(ext)
-        cleaned = (stem[:max(1, keep)] + ext) if keep > 0 else stem[:MAX_FILENAME_LENGTH]
-        cleaned = cleaned.rstrip(". ")
-    return cleaned
-
-
-def parse_content_disposition(cd):
-    """从 Content-Disposition 响应头解析文件名，优先 RFC 5987 filename*。"""
-    if not cd:
-        return None
-    m = re.search(r"filename\*\s*=\s*(?:UTF-8|utf-8)\'\'([^;]+)", cd)
-    if m:
-        try:
-            return urllib.parse.unquote(m.group(1).strip().strip('"'))
-        except Exception:
-            return m.group(1).strip().strip('"')
-    m = re.search(r'filename\s*=\s*"?([^";]+)"?', cd)
-    if m:
-        return m.group(1).strip()
-    return None
-
-
-def infer_filename(url, cd=None, fallback="download"):
-    """推断保存文件名：Content-Disposition > URL 路径最后一段 > 兜底名。"""
-    name = parse_content_disposition(cd)
-    if name:
-        return sanitize_filename(name) or fallback
-    path = urllib.parse.urlparse(url).path
-    base = os.path.basename(path)
-    if base:
-        try:
-            base = urllib.parse.unquote(base)
-        except Exception:
-            pass
-        base = sanitize_filename(base)
-        if base and base != "/":
-            return base
-    return fallback
-
-
-def unique_filename(directory, name, *, reserved=()):
-    """若目标文件已存在则自动重命名：name (1).ext、name (2).ext ...（保留双扩展名）"""
-    base, ext = split_stem_ext(name)
-    candidate, i = name, 0
-    while candidate.casefold() in reserved or os.path.exists(os.path.join(directory, candidate)):
-        i += 1
-        suffix = " (%d)" % i
-        ending = suffix + ext[:MAX_FILENAME_LENGTH - len(suffix) - 1]
-        candidate = base[:MAX_FILENAME_LENGTH - len(ending)] + ending
-    return candidate
 
 
 # ---------------------------------------------------------------------------
