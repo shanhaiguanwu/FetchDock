@@ -414,6 +414,7 @@ class DownloadTask:
         self.final_path = None          # 合并后的最终文件路径
 
         self._lock = threading.Lock()   # 进度统计锁
+        self._state_lock = threading.RLock()  # 状态/暂停/取消切换锁
         self._downloaded = 0            # 本次运行写入的字节数
         self._resume_bytes = 0          # 恢复时已有分片的字节数
         self._speed = 0.0               # 瞬时速度（B/s）
@@ -554,9 +555,10 @@ class DownloadTask:
 
     def pause(self):
         """暂停下载（保留分片与元数据，可继续）。"""
-        if self.state in ("running", "probing"):
-            self._set_state("paused")
-            self._pause_evt.clear()
+        with self._state_lock:
+            if self.state in ("running", "probing"):
+                self._set_state("paused")
+                self._pause_evt.clear()
 
     def resume(self):
         """从暂停/错误/已过期状态继续（保留已有分片续传）。"""
@@ -566,20 +568,26 @@ class DownloadTask:
             self._set_state("idle")
             self.start()
             return
-        self._pause_evt.set()
         if self.state == "paused":
+            worker = self._worker
+            if worker is not None and worker.is_alive():
+                # 暂停时工作线程可能停在分片循环或探测后的暂停检查点，唤醒即可继续。
+                with self._state_lock:
+                    if self.state != "paused":
+                        return
+                    self._pause_evt.set()
+                    self._set_state("running")
+                return
             # 从上次程序启动恢复的任务没有工作线程，需要重新启动；
             # _run 会读取已有 .part 文件并自动跳过已下载的数据。
-            if self._worker is None or not self._worker.is_alive():
-                self._cancel_evt.clear()
-                self.error = None
-                self._set_state("idle")
-                self.start()
-            else:
-                self._set_state("running")
-                # 暂停时主线程阻塞在分片循环内，唤醒即可继续
+            self._pause_evt.set()
+            self._cancel_evt.clear()
+            self.error = None
+            self._set_state("idle")
+            self.start()
         else:
             # error / expired：重新启动一条新线程（保留分片续传）
+            self._pause_evt.set()
             self._cancel_evt.clear()
             self.error = None
             if self._worker is not None and self._worker.is_alive():
@@ -594,9 +602,10 @@ class DownloadTask:
         这里只在它已结束或超时未退出时兜底，避免与正在写入的分片线程竞争。
         """
         self._keep_parts = bool(keep_parts)
-        self._cancel_evt.set()
-        self._pause_evt.set()           # 唤醒所有等待中的分片线程
-        self._set_state("cancelled")
+        with self._state_lock:
+            self._cancel_evt.set()
+            self._pause_evt.set()       # 唤醒所有等待中的分片线程
+            self._set_state("cancelled")
         if keep_parts:
             return
         worker = self._worker
@@ -623,6 +632,20 @@ class DownloadTask:
                 self._on_state(state)
             except Exception:
                 pass
+
+    def _enter_running(self):
+        """进入运行态；探测期间若已暂停则等待恢复，不覆盖暂停状态。"""
+        while True:
+            with self._state_lock:
+                if self._cancel_evt.is_set():
+                    raise CancelledError()
+                if self._pause_evt.is_set() and self.state != "paused":
+                    if self.state != "running":
+                        self._set_state("running")
+                    return
+            self._pause_evt.wait()
+            if self._cancel_evt.is_set():
+                raise CancelledError()
 
     def _data_path(self):
         """单一数据文件路径：所有分片按偏移写入其中，完成后重命名为目标文件。"""
@@ -889,7 +912,9 @@ class DownloadTask:
     def _run(self):
         """任务主线程：探测 -> 恢复/规划 -> 分段下载 -> 合并 -> 完成。"""
         self._log("开始探测: %s" % self.url)
-        self._set_state("probing")
+        with self._state_lock:
+            if self.state in ("idle", "probing"):
+                self._set_state("probing")
         self._refresh_rounds = 0
         self._refresh_strikes = 0
         self._refresh_last_bytes = None
@@ -1009,7 +1034,7 @@ class DownloadTask:
                 self.threads = 1
 
             self._plan()
-            self._set_state("running")
+            self._enter_running()
 
             while True:
                 result = self._run_segments()
