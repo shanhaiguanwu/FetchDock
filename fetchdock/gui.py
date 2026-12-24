@@ -32,6 +32,9 @@ from tkinter import ttk, filedialog
 import tkinter.font as tkfont
 import secrets
 
+from . import app_config
+from .formatting import STATE_CN, human_eta, human_size, in_progress, state_label
+from .settings_pages import build_pages as _build_settings_pages
 from .downloader import (DownloadTask, make_command_refresh, http_open,
                         DEFAULT_UA, infer_filename, sanitize_filename)
 from .diagnostics import DIAGNOSES, failure_kind
@@ -62,12 +65,6 @@ except Exception:            # 桥接模块缺失时 GUI 仍可正常使用
     BrowserBridge = None
     BRIDGE_AVAILABLE = False
 
-STATE_CN = {
-    "idle": "空闲", "probing": "探测中", "running": "下载中",
-    "paused": "已暂停", "merging": "合并中", "done": "已完成",
-    "queued": "排队中", "expired": "源已过期",
-    "error": "失败", "cancelled": "已取消",
-}
 _CANCELLABLE_STATES = ("queued", "running", "paused", "probing", "error", "expired")
 _LIVE_STYLES = {"running": "BadgePrimary.TLabel", "probing": "BadgePrimary.TLabel",
                  "merging": "BadgePrimary.TLabel", "done": "BadgeSuccess.TLabel",
@@ -77,15 +74,6 @@ PAGE_TITLES = {"queue": "下载队列", "resume": "恢复断点任务", "proxy":
                "bridge_help": "安装说明", "tls": "TLS 指纹伪装", "version": "版本"}
 
 
-def state_label(state):
-    return STATE_CN.get(state, state)
-
-
-def in_progress(state):
-    """进行中：正在传输（含探测与合并），不含排队。"""
-    return state in ("probing", "running", "merging")
-
-
 def _download_limit(value, fallback, upper):
     try:
         return max(1, min(upper, int(value)))
@@ -93,80 +81,26 @@ def _download_limit(value, fallback, upper):
         return fallback
 
 
-# 界面设置与未完成任务持久化：%APPDATA%/tdm_downloader/
-APP_DATA_DIR = os.path.join(os.getenv("APPDATA", os.path.expanduser("~")),
-                            "tdm_downloader")
-CONFIG_PATH = os.path.join(APP_DATA_DIR, "settings.json")
-TASKS_PATH = os.path.join(APP_DATA_DIR, "tasks.json")
+# 界面设置与未完成任务持久化（由 app_config 处理；保留模块级路径供测试/调用方覆盖）
+APP_DATA_DIR = app_config.APP_DATA_DIR
+CONFIG_PATH = app_config.CONFIG_PATH
+TASKS_PATH = app_config.TASKS_PATH
 
 
 def load_config():
-    """读取界面设置（下载目录/线程/限速）。文件不存在或损坏时返回空字典。"""
-    try:
-        with open(CONFIG_PATH, "r", encoding="utf-8") as f:
-            data = json.load(f)
-        return data if isinstance(data, dict) else {}
-    except Exception:
-        return {}
+    return app_config.load_config(CONFIG_PATH)
 
 
 def save_config(cfg):
-    """保存界面设置到 %APPDATA%/tdm_downloader/settings.json。"""
-    try:
-        os.makedirs(APP_DATA_DIR, exist_ok=True)
-        with open(CONFIG_PATH, "w", encoding="utf-8") as f:
-            json.dump(cfg, f, ensure_ascii=False, indent=2)
-    except Exception:
-        pass
+    app_config.save_config(cfg, CONFIG_PATH, APP_DATA_DIR)
 
 
 def load_tasks():
-    """读取上次退出时尚未完成的任务。损坏的记录不会影响启动。"""
-    try:
-        with open(TASKS_PATH, "r", encoding="utf-8") as f:
-            data = json.load(f)
-        return data if isinstance(data, list) else []
-    except Exception:
-        return []
+    return app_config.load_tasks(TASKS_PATH)
 
 
 def save_tasks(tasks):
-    """原子写入未完成任务，避免程序意外退出时留下半个 JSON 文件。"""
-    tmp = TASKS_PATH + ".tmp"
-    try:
-        os.makedirs(APP_DATA_DIR, exist_ok=True)
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(tasks, f, ensure_ascii=False, indent=2)
-        os.replace(tmp, TASKS_PATH)
-    except Exception:
-        try:
-            if os.path.exists(tmp):
-                os.remove(tmp)
-        except OSError:
-            pass
-
-
-def human_size(n):
-    """字节数转人类可读。"""
-    try:
-        n = float(n)
-    except (TypeError, ValueError):
-        return "-"
-    for unit in ("B", "KB", "MB", "GB", "TB"):
-        if n < 1024 or unit == "TB":
-            return "%.1f %s" % (n, unit)
-        n /= 1024
-    return "-"
-
-
-def human_eta(sec):
-    if sec is None:
-        return "-"
-    sec = int(sec)
-    h, m, s = sec // 3600, (sec % 3600) // 60, sec % 60
-    if h:
-        return "%d:%02d:%02d" % (h, m, s)
-    return "%02d:%02d" % (m, s)
+    app_config.save_tasks(tasks, TASKS_PATH, APP_DATA_DIR)
 
 
 class _PendingTask:
@@ -1111,35 +1045,8 @@ class DownloaderApp(tk.Tk):
     # ------------------------------------------------------------- 设置页面
 
     def _build_pages(self):
-        """Settings pages live in the main area; the sidebar switches between them."""
-        specs = [
-            ("resume", "恢复断点任务",
-             "把以前保存的 .tdm.json 断点任务放回队列，选中后点“继续”即从断点接着下。", self._page_resume),
-            ("proxy", "代理与自动续链", "设置下载代理，以及下载源过期时自动换取新地址的命令。", self._page_proxy),
-            ("mirror", "镜像测速",
-             "下载源探测失败时，自动对直连和可用镜像测速，并在有更快来源时询问是否换源。", self._page_mirror),
-            ("theme", "主题", "窗口有深色和浅色两套主题，切换后立即生效。", self._page_theme),
-            ("bridge", "浏览器增强", "开启后，FetchDock 扩展可发送右键下载、网盘和自动接管的任务。",
-             self._page_bridge),
-            ("bridge_help", "安装说明", "在 Edge / Chrome 中加载扩展，并连接到本机下载器。",
-             self._page_bridge_help),
-            ("tls", "TLS 指纹伪装", "启用后使用 curl_cffi 模拟浏览器 TLS 指纹；组件不可用时会自动关闭。",
-             self._page_tls),
-        ]
-        if getattr(sys, "frozen", False):
-            specs.append(("version", "版本", "检查更新，并管理更新凭据。", self._page_version))
-        for key, title, description, build in specs:
-            page = ttk.Frame(self._page_host, style="Page.TFrame")
-            page.grid(row=0, column=0, sticky="nsew")
-            page.columnconfigure(0, minsize=608)      # one content measure for every page
-            head = ttk.Frame(page, style="Page.TFrame")
-            head.grid(row=0, column=0, sticky="w", pady=(0, 16))
-            ttk.Label(head, text=title, style="Page.Heading.TLabel").pack(anchor="w")
-            self._note(head, description, width=560, style="Page.Muted.TLabel", pady=(6, 0))
-            card = ttk.Frame(page, style="Card.TFrame", padding=24)
-            card.grid(row=1, column=0, sticky="ew")
-            build(card)
-            self._pages[key] = page
+        """由 settings_pages 模块创建设置子页并登记到 _pages。"""
+        _build_settings_pages(self)
 
     def _select_page(self, key):
         if key in ("update", "token"):
@@ -1164,87 +1071,6 @@ class DownloaderApp(tk.Tk):
     def _focus_new_task(self):
         self._select_page("queue")
         self.url_entry.focus_set()
-
-    def _page_resume(self, page):
-        ttk.Button(page, text="选择断点文件", style="Outline.TButton",
-                   command=self._import_resume_meta).pack(anchor="w")
-
-    def _page_proxy(self, page):
-        self.advanced_panel = ttk.Frame(page)
-        self.advanced_panel.pack(fill="both", expand=True)
-        ttk.Label(self.advanced_panel, text="代理（可选）").pack(anchor="w")
-        self.proxy_var = tk.StringVar(value=str(self._cfg.get("proxy", "")))
-        ttk.Entry(self.advanced_panel, textvariable=self.proxy_var, width=42).pack(fill="x", pady=(6, 4))
-        self.proxy_hint_var = tk.StringVar(value="")
-        ttk.Label(self.advanced_panel, textvariable=self.proxy_hint_var, wraplength=480,
-                  style="Muted.Small.TLabel").pack(anchor="w")
-        self.proxy_var.trace_add("write", self._on_proxy_change)
-        ttk.Label(self.advanced_panel, text="续链命令（可选）").pack(anchor="w", pady=(16, 0))
-        self.refresh_cmd_var = tk.StringVar(value=str(self._cfg.get("refresh_cmd", "")))
-        self._refresh_command = self.refresh_cmd_var.get()
-        self.refresh_cmd_var.trace_add("write", lambda *_: setattr(
-            self, "_refresh_command", self.refresh_cmd_var.get().strip()))
-        ttk.Entry(self.advanced_panel, textvariable=self.refresh_cmd_var, width=42).pack(fill="x", pady=(6, 4))
-        self._note(self.advanced_panel, self._refresh_help_text(), font="small",
-                   style="Muted.Small.TLabel", pady=(8, 0))
-
-    def _page_mirror(self, page):
-        """镜像测速设置页：开关、手动测速、最近一次结果。"""
-        self.mirror_auto_var = tk.BooleanVar(value=bool(self._cfg.get("mirror_autotest", True)))
-        self._switch_row(page, "探测失败时自动测速", self.mirror_auto_var, self._save_settings, pady=(0, 0))
-        self._note(page, "换源会丢弃已下载内容。", font="small", style="Muted.Small.TLabel", pady=(6, 0))
-        actions = ttk.Frame(page)
-        actions.pack(anchor="w", pady=(16, 0))
-        self.mirror_test_button = ttk.Button(actions, text="立即测速", style="Outline.TButton",
-                                             command=self._start_manual_speed_test)
-        self.mirror_test_button.pack(side="left")
-        ttk.Button(actions, text="清空结果", style="Ghost.TButton",
-                   command=self._clear_mirror_result).pack(side="left", padx=(8, 0))
-        self.mirror_result_var = tk.StringVar(value="")
-        ttk.Label(page, textvariable=self.mirror_result_var, wraplength=480, justify="left",
-                  style="Muted.TLabel").pack(anchor="w", pady=(16, 0))
-        self._render_mirror_result()
-
-    def _page_theme(self, page):
-        ttk.Button(page, textvariable=self.theme_label, style="Outline.TButton",
-                   command=self._toggle_theme).pack(anchor="w")
-
-    def _page_bridge(self, page):
-        self._switch_row(page, "开启浏览器增强", self.bridge_var, self._on_bridge_toggle, pady=(0, 0))
-        ttk.Label(page, textvariable=self.bridge_status_var, wraplength=480,
-                  style="Muted.Small.TLabel").pack(anchor="w", pady=(8, 0))
-
-    def _page_bridge_help(self, page):
-        self._note(page, self._bridge_help_text(), pady=(0, 0))
-
-    def _page_tls(self, page):
-        self._switch_row(page, "启用 TLS 指纹伪装", self.tls_var, self._on_tls_toggle, pady=(0, 0))
-        ttk.Label(page, textvariable=self.tls_status_var, wraplength=480,
-                  style="Muted.Small.TLabel").pack(anchor="w", pady=(8, 0))
-
-    def _page_version(self, page):
-        ttk.Label(page, textvariable=self.update_status, wraplength=480,
-                  style="Muted.TLabel").pack(anchor="w", pady=(0, 16))
-        ttk.Button(page, text="检查更新", style="Outline.TButton",
-                   command=self._check_updates).pack(anchor="w", pady=(0, 20))
-        ttk.Label(page, text="更新凭据", style="Section.TLabel").pack(anchor="w")
-        self._note(page, "更新优先使用匿名访问。需要认证时，可输入仅限此仓库、Contents 只读权限的 GitHub 令牌。"
-                        "令牌由 Windows 在本机加密保存。", pady=(8, 12))
-        self._token_var = tk.StringVar()
-        self._token_error = tk.StringVar()
-        ttk.Entry(page, textvariable=self._token_var, show="*", width=42).pack(fill="x")
-        ttk.Button(page, text="保存凭据", style="Outline.TButton",
-                   command=self._save_update_token).pack(anchor="w", pady=(12, 6))
-        ttk.Label(page, textvariable=self._token_error, wraplength=480,
-                  style="Muted.Small.TLabel").pack(anchor="w")
-
-    def _switch_row(self, page, text, variable, command, pady=(16, 0)):
-        """A settings row: label on the left, switch on the right."""
-        row = ttk.Frame(page)
-        row.pack(fill="x", pady=pady)
-        ttk.Label(row, text=text).pack(side="left")
-        ttk.Checkbutton(row, style="Switch.TCheckbutton", variable=variable,
-                        command=command).pack(side="right")
 
     # ------------------------------------------------------------- 队列筛选
 
