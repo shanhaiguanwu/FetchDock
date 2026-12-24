@@ -52,6 +52,7 @@ from .download.net import (
 from .download.refresh import make_command_refresh, run_refresh_hook
 from .download import checkpoint
 from .download.checkpoint import DATA_SUFFIX, META_SUFFIX, META_VERSION, PART_SUFFIX
+from .download import probe
 
 # ---------------------------------------------------------------------------
 # 常量
@@ -430,97 +431,19 @@ class DownloadTask:
 
     def _merge_extra_headers(self, headers, extra_headers=None):
         """把附加请求头（Referer/Cookie 等）合并进 headers（不覆盖 Range）。"""
-        extra = self.extra_headers if extra_headers is None else extra_headers
-        for k, v in extra.items():
-            if str(k).lower() == "range":
-                continue
-            headers[str(k)] = str(v)
+        return probe.merge_extra_headers(self, headers, extra_headers)
 
     def _probe_url(self, url, *, mirror=False, extra_headers=None):
-        """
-        探测任意 URL 的资源信息。
-        :return: (total, accept_ranges, etag, content_disposition, content_type, final_url)
-        total 为 None 表示未知大小；accept_ranges=False 表示不支持分段。
-        """
-        headers = {
-            "User-Agent": DEFAULT_UA,
-            "Accept": "*/*",
-            "Range": "bytes=0-0",       # 轻量探测：请求 1 字节验证 Range 支持
-        }
-        if mirror:
-            headers["Accept-Encoding"] = "identity"
-        else:
-            self._merge_extra_headers(headers, extra_headers)
-        req = urllib.request.Request(url, headers=headers)
-        try:
-            resp = http_open(req, proxy=self.proxy, context=None if mirror else self.context)
-        except urllib.error.HTTPError as exc:
-            # 403/429/503 可能是反爬拦截页而非真实错误：读一点正文再判断
-            body = b""
-            try:
-                body = exc.read(65536)
-            except Exception:
-                pass
-            finally:
-                exc.close()
-            if tls_backend.is_block_response(getattr(exc, "code", 0), getattr(exc, "headers", None), body):
-                raise AntiBotBlockedError(tls_backend.hint_text(), http_status=exc.code) from None
-            raise
-        total = None
-        accept_ranges = False
-        etag = None
-        cd = None
-        ctype = ""
-        try:
-            final_url = resp.geturl()
-            status = getattr(resp, "status", 200)
-            cd = resp.headers.get("Content-Disposition")
-            ctype = resp.headers.get("Content-Type", "")
-            if mirror and not mirror_source.is_file_response(status, ctype):
-                raise IOError("镜像未返回可下载的文件")
-            etag = resp.headers.get("ETag")
-            cr = resp.headers.get("Content-Range")
-            if status == 206:
-                m = re.fullmatch(r"bytes\s+0-0/(\d+|\*)", (cr or "").strip(), re.IGNORECASE)
-                if not m:
-                    raise IOError("Range 探测响应无效：缺少精确的 bytes 0-0/总大小")
-                if m.group(1) != "*":
-                    total = int(m.group(1))
-                    if total < 1:
-                        raise IOError("Range 探测返回了无效的文件大小")
-                accept_ranges = True
-                cl = resp.headers.get("Content-Length")
-                if cl is not None and int(cl) != 1:
-                    raise IOError("Range 探测未返回请求的单字节区间")
-            else:
-                cl = resp.headers.get("Content-Length")
-                if cl:
-                    total = int(cl)
-        finally:
-            resp.close()
-        return total, accept_ranges, etag, cd, ctype, final_url
+        """探测任意 URL 的资源信息，返回 (大小, 是否支持 Range, ETag, 文件名, 类型, 最终 URL)。"""
+        return probe.probe_url(self, url, mirror=mirror, extra_headers=extra_headers, opener=http_open)
 
     def _probe(self):
         """探测当前下载 URL，校验完成前不覆盖旧文件基准。"""
-        total, accept_ranges, etag, cd, ctype, final_url = self._probe_url(self.url)
-        filename = infer_filename(self.url, cd)
-        return total, accept_ranges, filename, ctype, etag, final_url
+        return probe.probe(self)
 
     def _notify_probe_failed(self, exc):
-        """探测阶段出现连接类失败时通知界面（只通知，不改变任务状态）。
-
-        过期类错误（401/403/404/410）不通知：换镜像解决不了链接失效或权限问题，
-        交给既有的续链流程。回调自身的异常一律吞掉，绝不影响下载流程。
-        """
-        hook = self._on_probe_failed
-        if hook is None or self._cancel_evt.is_set():
-            return
-        try:
-            if not mirror_source.is_connection_failure(exc):
-                return
-            hook(self, exc)
-        except Exception as err:
-            self._log("探测失败通知异常：%s" % err)
+        """探测阶段出现连接类失败时通知界面（只通知，不改变任务状态）。"""
+        return probe.notify_probe_failed(self, exc)
 
     # -------------------- 主流程 --------------------
 
@@ -916,73 +839,13 @@ class DownloadTask:
 
     def _validate_new_url(self, new_url):
         """校验续链得到的新地址与当前任务是否指向同一文件。返回 (ok, 原因)。"""
-        try:
-            total2, accept2, etag2, _cd, ctype, _final_url = self._probe_url(new_url)
-        except Exception as e:
-            return False, "请求失败（%s）" % e
-        return self._check_identity(total2, accept2, etag2, ctype)
+        return probe.validate_new_url(self, new_url)
 
     def _probe_browser_reconnect(self, url, browser_headers, meta):
-        probe = self._probe_url(url, extra_headers=browser_headers)
-        total, ranges, etag, _cd, ctype, final_url = probe
-        ok, reason = self._check_identity(total, ranges, etag, ctype)
-        if not ok:
-            raise IOError(reason)
-        if not self._has_parts():
-            return probe
-        if not meta or not self.total or not self._use_range or not ranges:
-            raise IOError("缺少可续传的文件信息，无法安全回接")
-        if final_url == self.url and etag and etag == self._etag and not etag.startswith("W/"):
-            return probe
-        if meta.get("format") != META_VERSION or not os.path.isfile(self._data_path()) or self._legacy_parts():
-            raise IOError("无法核对旧格式的分片，请先确认文件来源")
-        # A tag is scoped to its resource URL. For a new URL, check every byte we will keep.
-        self._log("正在核对浏览器新地址与已保存的分片...")
-        with open(self._data_path(), "rb") as data:
-            for idx, start, _end in self._segments:
-                size = self._segment_downloaded[idx]
-                if not size:
-                    continue
-                end = start + size - 1
-                headers = {"User-Agent": DEFAULT_UA, "Range": "bytes=%d-%d" % (start, end)}
-                self._merge_extra_headers(headers, browser_headers)
-                headers["Accept-Encoding"] = "identity"
-                if etag and not etag.startswith("W/"):
-                    headers["If-Match"] = etag
-                request = urllib.request.Request(url, headers=headers)
-                with http_open(request, proxy=self.proxy, context=self.context) as response:
-                    expected = "bytes %d-%d/%d" % (start, end, total)
-                    if (response.status != 206 or response.headers.get("Content-Range", "").lower() != expected
-                            or response.headers.get("Content-Encoding", "identity").lower() != "identity"
-                            or (etag and not etag.startswith("W/") and response.headers.get("ETag") != etag)):
-                        raise IOError("新地址无法返回可核对的分片")
-                    data.seek(start)
-                    while size:
-                        self._pause_evt.wait()
-                        if self._cancel_evt.is_set():
-                            raise CancelledError()
-                        chunk = response.read(min(size, CHUNK_SIZE))
-                        if not chunk or chunk != data.read(len(chunk)):
-                            raise IOError("新地址的文件内容与已保存的分片不一致")
-                        size -= len(chunk)
-        return probe
+        return probe.probe_browser_reconnect(self, url, browser_headers, meta, http_open, CHUNK_SIZE)
 
     def _check_identity(self, total2, accept2, etag2, ctype):
-        if ("text/html" in ctype.lower() or "application/xhtml" in ctype.lower()) and \
-                "html" not in (self._content_type or "").lower():
-            return False, "服务器返回了网页而不是文件，请检查登录或下载地址"
-        if self.total and total2:
-            if total2 != self.total:
-                return False, ("文件大小不一致（原 %d 字节 / 新 %d 字节），"
-                               "可能不是同一个文件" % (self.total, total2))
-        elif self.total and not total2:
-            return False, "无法读取新地址的文件大小"
-        if (self._etag and etag2 and self._etag != etag2
-                and not self._etag.startswith("W/") and not etag2.startswith("W/")):
-            return False, "文件内容指纹（ETag）与旧地址不一致，可能不是同一个文件"
-        if self._use_range and self.total and not accept2:
-            return False, "新地址不支持分段下载（无法从断点继续）"
-        return True, ""
+        return probe.check_identity(self, total2, accept2, etag2, ctype)
 
     def _split_active_segment(self):
         """持有进度锁时，将最大未完成区间的尾部交给空闲线程。"""
