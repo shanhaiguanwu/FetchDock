@@ -329,15 +329,26 @@ class DownloaderApp(tk.Tk):
     def _extend_sidebar_into_caption(self, body):
         if hasattr(self, "_window_controls") or not extend_caption(self, body):
             return
-        controls = self._window_controls = ttk.Frame(body, style="Page.TFrame")
+        # A child of the window, not of the padded body: Windows clips a child to
+        # its parent, and the close button's fill has to reach the window's
+        # top-right corner the way the system caption does.
+        controls = self._window_controls = ttk.Frame(self, style="Page.TFrame")
         style = "PageIcon.TButton"
+        close = ttk.Button(controls, style="PageCloseIcon.TButton", command=self._on_close)
         self._window_buttons = (
             ttk.Button(controls, style=style, command=self.iconify),
             ttk.Button(controls, style=style, command=self._toggle_maximize),
-            ttk.Button(controls, style=style, command=self._on_close),
+            close,
         )
         for button in self._window_buttons:
-            button.pack(side="left")
+            # Each button is 40px wide with a 36px plate, so the padding is what
+            # opens the gap between the three plates (12px with padx=4). The close
+            # button fills its whole cell on hover, so it reaches the window edge.
+            button.pack(side="left", padx=(6, 0) if button is close else 4)
+        self._close_hovered = False
+        close.bind("<Enter>", lambda _event: self._set_close_hovered(True), add="+")
+        close.bind("<Leave>", lambda _event: self._set_close_hovered(False), add="+")
+        close.bind("<ButtonRelease-1>", lambda _event: self._paint_window_buttons(), add="+")
         self._paint_window_buttons()
 
         def place_controls(event):
@@ -349,12 +360,22 @@ class DownloaderApp(tk.Tk):
         controls.place(relx=1, y=0, anchor="ne")
         self.bind("<Configure>", self._paint_window_buttons, add="+")
 
+    def _set_close_hovered(self, hovered):
+        self._close_hovered = hovered
+        self._paint_window_buttons()
+
     def _paint_window_buttons(self, event=None):
         if (event is not None and event.widget is not self) or not hasattr(self, "_window_buttons"):
             return
         expand = "restore" if self.state() == "zoomed" else "maximize"
-        for button, icon in zip(self._window_buttons, ("minimize", expand, "close")):
-            image = self._icon(icon, self._theme.foreground)
+        t = self._theme
+        # White on the red fill; the same muted grey as the other two otherwise.
+        close = self._window_buttons[2]
+        on_red = getattr(self, "_close_hovered", False) or close.instate(["pressed"])
+        close_color = t.primary_foreground if on_red else t.muted_foreground
+        colors = (t.muted_foreground, t.muted_foreground, close_color)
+        for button, icon, color in zip(self._window_buttons, ("minimize", expand, "close"), colors):
+            image = self._icon(icon, color)
             if self.tk.splitlist(button.cget("image")) != (str(image),):
                 button.configure(image=image)
 

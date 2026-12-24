@@ -58,6 +58,9 @@ TOKENS = {
     },
 }
 THEME_LABELS = {"dark": "深色", "light": "浅色"}
+# Windows' caption close-button hover. Not a theme token: the window controls
+# follow the platform, in both modes.
+CAPTION_CLOSE = "#e81123"
 
 FONTS = {
     "body": ("Microsoft YaHei UI", 10),
@@ -422,6 +425,26 @@ def _configure(style, root, t):
         style.configure(name, padding=(band_px + pad, band_px + pad), background=s,
                         foreground=t.foreground)
         style.map(name, foreground=[("disabled", mix(t.foreground, s, 0.5))])
+
+    # The window's close button fills its whole cell with the platform's red on
+    # hover. A one-pixel border tiles the picture over the full button, and there
+    # is no focus band, so the fill reaches the window's edge.
+    def solid(color):
+        image = image_from_rows(root, [[color] * 3 for _ in range(3)])
+        images.append(image)
+        return image
+
+    close_idle = solid(t.background)
+    close_fill = solid(CAPTION_CLOSE)
+    element("PageCloseIcon.border", close_idle, [
+        ("disabled", close_idle), ("pressed", close_fill), ("active", close_fill),
+        ("focus", close_idle)], 1)
+    style.layout("PageCloseIcon.TButton", [("PageCloseIcon.border", {"sticky": "nsew", "children": [
+        ("Button.padding", {"sticky": "nsew", "children": [
+            ("Button.label", {"sticky": "nsew"})]})]})])
+    pad = max(0, (px(CONTROL_HEIGHT) + 2 * band - px(16)) // 2)
+    style.configure("PageCloseIcon.TButton", padding=(band + pad, band + pad),
+                    background=t.background, foreground=t.foreground)
 
     # A square primary icon button: the collapsed sidebar's quick action.
     outer = control + band

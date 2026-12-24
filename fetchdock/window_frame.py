@@ -48,9 +48,10 @@ class _MARGINS(ctypes.Structure):
 
 
 def set_caption_layout(sidebar_width, controls_height, controls_width):
+    """``controls_width`` is the width reserved at the window's right edge."""
     _state["caption"] = controls_height + 8
     _state["sidebar_edge"] = sidebar_width + 16
-    _state["controls_width"] = controls_width + 8
+    _state["controls_width"] = controls_width
 
 
 def _in_drag_strip(point, width):
