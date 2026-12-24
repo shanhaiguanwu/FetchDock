@@ -53,6 +53,7 @@ from .download.refresh import make_command_refresh, run_refresh_hook
 from .download import checkpoint
 from .download.checkpoint import DATA_SUFFIX, META_SUFFIX, META_VERSION, PART_SUFFIX
 from .download import probe
+from .download import segments
 
 # ---------------------------------------------------------------------------
 # 常量
@@ -625,68 +626,15 @@ class DownloadTask:
 
     def _plan(self):
         """保留恢复的区间，否则为新旧任务生成初始区间；预分配数据文件。"""
-        if not self._use_range or not self.total:
-            self._segments = [(0, None, None)]
-        elif not self._segments:
-            self._segments = self._default_layout()
-        self._restore_progress({str(k): v for k, v in self._segment_downloaded.items()})
-        self._preallocate()
-        migrated = self._migrate_legacy_parts() if self._use_range else []
-        if not self._save_meta():
-            raise IOError("无法保存分片布局，已保留现有分片")
-        for path in migrated:
-            try:
-                os.remove(path)
-            except OSError:
-                pass
+        return segments.plan(self)
 
     def _preallocate(self):
         """预检数据文件还需扩展的大小，保留已有分片空间。"""
-        if not self.total:
-            return
-        path = self._data_path()
-        current = os.path.getsize(path) if os.path.exists(path) else 0
-        if current >= self.total:
-            return
-        need = self.total - current
-        try:
-            free = shutil.disk_usage(self.output_dir).free
-        except OSError:
-            free = None
-        if free is not None and need > free:
-            raise IOError("磁盘空间不足：还需要 %.1f MB，剩余 %.1f MB"
-                          % (need / 1048576, free / 1048576))
-        with open(path, "r+b" if current else "wb+") as f:
-            f.truncate(self.total)
+        return segments.preallocate(self, open)
 
     def _migrate_legacy_parts(self):
         """补写旧分片的未提交部分，返回可在检查点提交后删除的原件。"""
-        legacy = {int(path.rsplit(".", 1)[1]): path for path in self._legacy_parts()}
-        if not legacy:
-            return []
-        self._log("检测到旧版分片，正在迁移到单文件布局…")
-        migrated = []
-        with open(self._data_path(), "r+b") as out:
-            for idx, start, end in self._segments:
-                path = legacy.get(idx)
-                if path is None:
-                    continue
-                size = os.path.getsize(path)
-                if size > end - start + 1:
-                    continue
-                done = self._segment_downloaded[idx]
-                if done < size:
-                    with open(path, "rb") as fin:
-                        fin.seek(done)
-                        out.seek(start + done)
-                        while done < size:
-                            chunk = fin.read(min(CHUNK_SIZE, size - done))
-                            if not chunk or out.write(chunk) != len(chunk):
-                                raise IOError("旧分片迁移未完成，已保留原件")
-                            done += len(chunk)
-                    self._segment_downloaded[idx] = done
-                migrated.append(path)
-        return migrated
+        return segments.migrate_legacy_parts(self, open, CHUNK_SIZE)
 
     def _run_segments(self):
         """按当前上限调度分片。返回 'ok' / 'degrade' / 'error' / 'expired'。"""
@@ -849,33 +797,7 @@ class DownloadTask:
 
     def _split_active_segment(self):
         """持有进度锁时，将最大未完成区间的尾部交给空闲线程。"""
-        if not self._use_range or not self._active_ends:
-            return None
-        victim = None
-        largest = 0
-        for position, (idx, start, end) in enumerate(self._segments):
-            if idx not in self._active_ends:
-                continue
-            remaining = end - start + 1 - self._segment_downloaded[idx]
-            if remaining > largest:
-                victim = position, idx, start, end
-                largest = remaining
-        if largest < 2 * MIN_SPLIT_SIZE:
-            return None
-        position, idx, start, end = victim
-        split = end + 1 - largest // 2
-        new_idx = max(part[0] for part in self._segments) + 1
-        # 单文件布局下区间序号只是逻辑标识，不会与磁盘上的旧文件冲突。
-        child = (new_idx, split, end)
-        layout = self._segments[:]
-        layout[position:position + 1] = [(idx, start, split - 1), child]
-        # 新区间开始写入前，先持久化边界。重启才能按同一字节区间读分片。
-        if not self._save_meta(layout):
-            return None
-        self._segments = layout
-        self._active_ends[idx] = split - 1
-        self._segment_downloaded[child[0]] = 0
-        return child
+        return segments.split_active_segment(self, MIN_SPLIT_SIZE)
 
     def _segment_worker(self, slot, segment, pending, results, active, finished):
         idx, start, end = segment
