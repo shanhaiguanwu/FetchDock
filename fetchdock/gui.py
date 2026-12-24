@@ -292,6 +292,8 @@ class DownloaderApp(tk.Tk):
         self._sidebar_collapsed = bool(self._cfg.get("sidebar_collapsed", False))
         self._sidebar_anim = None
         self._queue_filter = "all"
+        self._queue_compact = False
+        self._queue_density_job = None
         self._filter_states = None
         self._row_meta = {}
         self._row_actions_job = None
@@ -681,14 +683,16 @@ class DownloaderApp(tk.Tk):
         page.grid(row=0, column=0, sticky="nsew")
         page.columnconfigure(0, weight=1)
         page.rowconfigure(2, weight=1)
+        self._queue_page = page
         self._pages["queue"] = page
         self._build_stats(page)
         self._build_cards(page)
         self._build_queue(page)
         self._build_log(page)
+        page.bind("<Configure>", self._on_queue_page_configure)
 
     def _build_stats(self, page):
-        row = ttk.Frame(page, style="Page.TFrame")
+        row = self._stats_row = ttk.Frame(page, style="Page.TFrame")
         row.grid(row=0, column=0, sticky="ew", pady=(0, 12))
         self._stat_vars = {}
         notes = (("total", "全部任务", "超出并行上限的任务会自动排队。"),
@@ -710,18 +714,19 @@ class DownloaderApp(tk.Tk):
             self._stat_vars[key] = (number, badge)
 
     def _build_cards(self, page):
-        row = ttk.Frame(page, style="Page.TFrame")
+        row = self._cards_row = ttk.Frame(page, style="Page.TFrame")
         row.grid(row=1, column=0, sticky="ew", pady=(0, 12))
         row.columnconfigure(0, weight=3)
         row.columnconfigure(1, weight=2)
         self._build_new_card(row)
         self._build_file_card(row)
+        row.bind("<Configure>", self._on_queue_cards_configure)
 
     def _build_new_card(self, top):
         card = ttk.Frame(top, style="Card.TFrame", padding=16)
         card.grid(row=0, column=0, sticky="nsew", padx=(0, 12))
         self.new_card = card
-        heading = ttk.Frame(card)
+        heading = self._new_heading = ttk.Frame(card)
         heading.pack(fill="x", pady=(0, 10))
         ttk.Label(heading, text="新建下载", style="Section.TLabel").pack(side="left")
         self.batch_button = ttk.Button(heading, text="批量导入", style="OutlineSm.TButton",
@@ -732,7 +737,7 @@ class DownloaderApp(tk.Tk):
         ttk.Label(url_head, text="下载地址").pack(side="left")
         ttk.Label(url_head, text="自动识别类型 · Enter 添加",
                   style="Muted.Small.TLabel").pack(side="right")
-        url_row = ttk.Frame(card)
+        url_row = self._url_row = ttk.Frame(card)
         url_row.pack(fill="x", pady=(4, 10))
         self.url_var = tk.StringVar()
         self.url_entry = ttk.Entry(url_row, textvariable=self.url_var)
@@ -817,7 +822,7 @@ class DownloaderApp(tk.Tk):
         self.segment_heading = ttk.Label(card, textvariable=self.segment_heading_var,
                                          style="Muted.Small.TLabel")
         self.segment_heading.pack(anchor="w", pady=(0, 6))
-        segments = ttk.Frame(card)
+        segments = self._segments_frame = ttk.Frame(card)
         segments.pack(fill="x")
         segments.columnconfigure(0, weight=1)
         self.segment_canvas = self._paint(
@@ -832,7 +837,7 @@ class DownloaderApp(tk.Tk):
             self.segment_canvas.bind(key, lambda e, d=direction: self.segment_canvas.yview_scroll(d, "units"))
         self.segment_canvas.bind("<MouseWheel>", lambda e:
                                  self.segment_canvas.yview_scroll(-int(e.delta / 120), "units") or "break")
-        actions = ttk.Frame(card)
+        actions = self._detail_actions = ttk.Frame(card)
         actions.pack(fill="x", pady=(12, 0))
         self.detail_transfer_button = ttk.Button(actions, text="暂停", style="OutlineSm.TButton",
                                                  command=self._detail_transfer)
@@ -956,7 +961,7 @@ class DownloaderApp(tk.Tk):
 
     def _build_log(self, page):
         t = self._theme
-        section = ttk.Frame(page, style="Page.TFrame")
+        section = self._log_section = ttk.Frame(page, style="Page.TFrame")
         section.grid(row=3, column=0, sticky="ew", pady=(10, 0))
         header = ttk.Frame(section, style="Page.TFrame")
         header.pack(fill="x")
@@ -976,6 +981,132 @@ class DownloaderApp(tk.Tk):
         self.log_text.configure(yscrollcommand=log_vsb.set)
         self.log_text.pack(side="left", fill="both", expand=True)
         log_vsb.pack(side="right", fill="y")
+        section.bind("<Configure>", self._on_log_section_configure)
+
+    # ----------------------------------------------------- 队列页高度适配
+
+    QUEUE_MIN_VISIBLE_ROWS = 3
+
+    def _schedule_queue_density(self):
+        if not hasattr(self, "_queue_page"):
+            return
+        if self._queue_density_job is not None:
+            self.after_cancel(self._queue_density_job)
+        self._queue_density_job = self.after_idle(self._queue_density_check)
+
+    def _on_queue_page_configure(self, event):
+        if event.widget is self._queue_page:
+            self._schedule_queue_density()
+
+    def _on_queue_cards_configure(self, event):
+        if event.widget is self._cards_row:
+            self._schedule_queue_density()
+
+    def _on_log_section_configure(self, event):
+        if event.widget is self._log_section:
+            self._schedule_queue_density()
+
+    def _queue_layout_overhead(self):
+        """Page height lost to everything except the table's data rows."""
+        tree_req = self.tree.winfo_reqheight()
+        if tree_req <= 1:
+            return None
+        return (self._queue_page.winfo_reqheight() - tree_req
+                + self._queue_overlay._heading_height())
+
+    def _queue_full_overhead_from_compact(self, overhead):
+        """Height the current content would take in the full layout, from the compact one."""
+        stats = self._stats_row.winfo_reqheight() + 12       # grid pady below the stat row
+        new_card = self.new_card.winfo_reqheight() + 18      # padding 8 + heading 4 + URL row 6
+        # The compact file card drops padding, progress/actions gaps and the segment strip;
+        # while a diagnostic panel is open it also drops the info line to keep the queue readable.
+        file_card = self.file_card.winfo_reqheight() + 16    # padding 8 + progress 4 + actions 4
+        if self.detail_info_label.winfo_manager():
+            file_card += 8                                   # info pady 6+6 -> 10+10
+        else:
+            file_card += self.detail_info_label.winfo_reqheight() + 20
+        file_card += self.segment_heading.winfo_reqheight() + 6 + self._segments_frame.winfo_reqheight()
+        cards = max(new_card, file_card) - self._cards_row.winfo_reqheight()
+        full_overhead = overhead + stats + cards
+        if self.log_panel.winfo_ismapped():
+            line = tkfont.Font(self, font=FONTS["mono"]).metrics("linespace")
+            full_overhead += 2 * line                        # compact log text is 3 lines, full is 5
+        return full_overhead
+
+    def _queue_density_check(self):
+        """Keep the queue table readable by switching to a compact header when short."""
+        self._queue_density_job = None
+        page = self._queue_page
+        if not self.winfo_exists() or not page.winfo_ismapped() or page.winfo_height() <= 1:
+            return
+        overhead = self._queue_layout_overhead()
+        if overhead is None:
+            return
+        row_height = int(float(ttk.Style(self).lookup("Treeview", "rowheight") or 0)) or scaled(self, 36)
+        target = row_height * self.QUEUE_MIN_VISIBLE_ROWS
+        if not self._queue_compact:
+            if page.winfo_height() - overhead < target:
+                self._set_queue_compact(True)
+        else:
+            full_overhead = self._queue_full_overhead_from_compact(overhead)
+            # Restoring the full layout also restores the 16px page padding (8px less height).
+            if page.winfo_height() - 8 - full_overhead > target + scaled(self, 24):
+                self._set_queue_compact(False)
+                self._schedule_queue_density()
+
+    def _set_queue_compact(self, compact):
+        if compact == self._queue_compact:
+            return
+        self._queue_compact = compact
+        if compact:
+            self._stats_row.grid_remove()
+            self._page_host.configure(padding=(24, 12, 24, 12))
+            self.new_card.configure(padding=12)
+            self.file_card.configure(padding=12)
+            self._new_heading.pack_configure(pady=(0, 6))
+            self._url_row.pack_configure(pady=(2, 6))
+            self.progress_canvas.pack_configure(pady=(0, 8))
+            self._detail_actions.pack_configure(pady=(8, 0))
+            self.log_text.configure(height=3)
+        else:
+            self._stats_row.grid()
+            self._page_host.configure(padding=(24, 16, 24, 16))
+            self.new_card.configure(padding=16)
+            self.file_card.configure(padding=16)
+            self._new_heading.pack_configure(pady=(0, 10))
+            self._url_row.pack_configure(pady=(4, 10))
+            self.progress_canvas.pack_configure(pady=(0, 12))
+            self._detail_actions.pack_configure(pady=(12, 0))
+            self.log_text.configure(height=5)
+        self._sync_compact_details()
+        self.after_idle(self._refresh_queue_canvas)
+
+    def _sync_compact_details(self):
+        """Fit the file card around the queue: compact drops the segment strip and, while a
+        diagnostic panel is open, the info line so the queue keeps its rows."""
+        compact = self._queue_compact
+        diagnostic = bool(self.diagnostic_panel.winfo_manager())
+        if compact and diagnostic:
+            self.detail_info_label.pack_forget()
+        elif not self.detail_info_label.winfo_manager():
+            self.detail_info_label.pack(anchor="w", pady=(6, 6) if compact else (10, 10),
+                                        before=self.progress_canvas)
+        else:
+            self.detail_info_label.pack_configure(pady=(6, 6) if compact else (10, 10))
+        if compact:
+            self.segment_heading.pack_forget()
+            self._segments_frame.pack_forget()
+        else:
+            if not self.segment_heading.winfo_manager():
+                self.segment_heading.pack(anchor="w", pady=(0, 6), before=self._detail_actions)
+            if not self._segments_frame.winfo_manager():
+                self._segments_frame.pack(fill="x", before=self._detail_actions)
+
+    def _refresh_queue_canvas(self):
+        if not self.winfo_exists():
+            return
+        self._queue_overlay.redraw()
+        self._place_row_actions()
 
     # ------------------------------------------------------------- 设置页面
 
@@ -1024,6 +1155,8 @@ class DownloaderApp(tk.Tk):
         self.title("")
         for name in self._nav_rows:
             self._paint_nav_row(name)
+        if key == "queue":
+            self._schedule_queue_density()
 
     def _open_settings(self, key):
         self._select_page(key)
@@ -1304,6 +1437,7 @@ class DownloaderApp(tk.Tk):
             self.log_panel.pack(fill="x", pady=(6, 0))
             self.log_button.configure(text="收起日志",
                                       image=self._icon("chevron-down", t.muted_foreground))
+        self._schedule_queue_density()
 
     def _reflow_path(self, _event=None):
         width = self.new_card.winfo_width()
@@ -1697,6 +1831,7 @@ class DownloaderApp(tk.Tk):
     def _show_task_diagnostic(self, task, diagnosis):
         if diagnosis is None:
             self.diagnostic_panel.pack_forget()
+            self._sync_compact_details()
             return
         reason, hint, action = diagnosis
         label = {
@@ -1711,7 +1846,9 @@ class DownloaderApp(tk.Tk):
         self.diagnostic_action.configure(text=label, command=lambda: self._run_diagnostic_action(task, action))
         self.diagnostic_copy.configure(text="复制诊断", command=lambda: self._copy_diagnostic(task, diagnosis))
         if not self.diagnostic_panel.winfo_manager():
-            self.diagnostic_panel.pack(fill="x", pady=(0, 12), before=self.segment_heading)
+            before = self._detail_actions if self._queue_compact else self.segment_heading
+            self.diagnostic_panel.pack(fill="x", pady=(0, 12), before=before)
+        self._sync_compact_details()
 
     def _run_diagnostic_action(self, task, action):
         if task is not self._selected_task():
