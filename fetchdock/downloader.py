@@ -50,6 +50,8 @@ from .download.net import (
     valid_download_url,
 )
 from .download.refresh import make_command_refresh, run_refresh_hook
+from .download import checkpoint
+from .download.checkpoint import DATA_SUFFIX, META_SUFFIX, META_VERSION, PART_SUFFIX
 
 # ---------------------------------------------------------------------------
 # 常量
@@ -60,10 +62,6 @@ MIN_SPLIT_SIZE = 256 * 1024     # 动态拆分后每段至少保留的未下载�
 MAX_RETRY = 5                   # 单个分片最大重试次数
 MAX_THREADS = 64                # 线程数上限
 MIN_THREADS = 1                 # 线程数下限
-META_SUFFIX = ".tdm.json"       # 断点续传元数据后缀
-PART_SUFFIX = ".part"           # 旧版分片文件后缀（最终名 + .part.N），仅用于迁移
-DATA_SUFFIX = ".tdm.part"      # 单一数据文件：所有分片按偏移写入其中
-META_VERSION = 3                # 单文件偏移写入，进度仅在数据同步后提交
 
 EXPIRY_MAX_ATTEMPTS = 3         # 过期类错误的快速重试上限（之后走续链/换址流程）
 MAX_REFRESH_ROUNDS = 30         # 自动续链的最大轮数（防御性上限）
@@ -252,8 +250,7 @@ class DownloadTask:
 
     def checkpoint_bytes(self):
         """换源时会丢弃的已知进度，含还未进入分段下载的恢复记录。"""
-        with self._lock:
-            return max(self._resume_bytes + self._downloaded, sum(self._segment_downloaded.values()))
+        return checkpoint.checkpoint_bytes(self)
 
     def _adopt_mirror(self, url, source_url=None):
         self.extra_headers.clear()
@@ -391,167 +388,43 @@ class DownloadTask:
 
     def _data_path(self):
         """单一数据文件路径：所有分片按偏移写入其中，完成后重命名为目标文件。"""
-        return self.final_path + DATA_SUFFIX
+        return checkpoint.data_path(self)
 
     def _legacy_parts(self):
         """旧版（<=2.0.4）遗留的 .part.N 分片路径，按分片序号排序。"""
-        if not self.final_path:
-            return []
-        prefix = os.path.basename(self.final_path) + PART_SUFFIX + "."
-        found = []
-        try:
-            for f in os.listdir(self.output_dir):
-                if f.startswith(prefix) and f[len(prefix):].isdigit():
-                    found.append((int(f[len(prefix):]), os.path.join(self.output_dir, f)))
-        except OSError:
-            return []
-        return [path for _idx, path in sorted(found)]
+        return checkpoint.legacy_parts(self)
 
     def _has_parts(self):
         """是否已有可续传的数据（新数据文件或旧版分片）。"""
-        if not self.final_path:
-            return False
-        if os.path.exists(self._data_path()):
-            return True
-        return bool(self._legacy_parts())
+        return checkpoint.has_parts(self)
 
     def _meta_path(self):
-        return self.final_path + META_SUFFIX
+        return checkpoint.meta_path(self)
 
     def _save_meta(self, segments=None):
         """写入断点续传元数据。"""
-        if not self.final_path:
-            # 目标文件名尚未确定（探测/续链阶段）：暂不落盘，稍后 _plan 会写入
-            return False
-        meta = {
-            "url": self.url,
-            "filename": self.filename,
-            "total": self.total,
-            "threads": self.thread_limit if self._use_range else 1,
-            "use_range": self._use_range,
-            "degraded": self._degraded,
-            "etag": getattr(self, "_etag", None),
-            "source_url": self.source_url,
-            "created": time.time(),
-        }
-        layout = self._segments if segments is None else segments
-        if self._use_range and layout:
-            meta["segments"] = layout
-            # 各区间的已完成字节数：单文件偏移写入无法从文件大小推断，必须显式记录
-            meta["downloaded"] = {str(idx): int(self._segment_downloaded.get(idx, 0))
-                                  for idx, _s, _e in layout}
-            meta["format"] = META_VERSION
-        tmp = self._meta_path() + ".tmp"
-        try:
-            if any(meta.get("downloaded", {}).values()):
-                with open(self._data_path(), "r+b", buffering=0) as data:
-                    os.fsync(data.fileno())
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(meta, f)
-                f.flush()
-                os.fsync(f.fileno())
-            os.replace(tmp, self._meta_path())
-            return True
-        except Exception as e:
-            if segments is None:
-                self._log("写元数据失败: %s" % e)
-            return False
+        return checkpoint.save_meta(self, segments)
 
     def _load_meta(self):
         """先读取旧文件基准，换址后仍须用它校验，而不是丢弃断点身份。"""
-        try:
-            with open(self._meta_path(), "r", encoding="utf-8") as f:
-                m = json.load(f)
-        except Exception:
-            return None
-        if not isinstance(m, dict) or m.get("filename") != self.filename:
-            return None
-        return m
+        return checkpoint.load_meta(self)
 
     def _restore_resume_identity(self, meta):
-        if not meta or not self._has_parts():
-            return
-        self.total = meta.get("total")
-        self._etag = meta.get("etag")
-        self.threads = max(MIN_THREADS, min(int(meta.get("threads", self.threads)), MAX_THREADS))
-        self._use_range = bool(meta.get("use_range", True))
-        if "segments" in meta:
-            self._restore_segment_layout(meta["segments"])
-        elif self._use_range and type(self.total) is int and self.total > 0:
-            # 旧元数据可能没有布局：按记录的线程数重建默认布局，进度表才能对上区间
-            self._segments = self._default_layout(self.threads)
-        else:
-            self._segments = [(0, None, None)]
-        # 旧版进度可能先于数据缓冲写入。保留区间和身份，但重新下载无法验证的字节。
-        data = self._data_path()
-        if meta.get("format") == META_VERSION and os.path.isfile(data):
-            self._restore_progress(meta.get("downloaded"))
-            size = os.path.getsize(data)
-            for idx, start, _end in self._segments:
-                self._segment_downloaded[idx] = min(self._segment_downloaded[idx], max(0, size - (start or 0)))
-        else:
-            self._restore_progress(None)
-        source = meta.get("source_url")
-        if not self.source_url:
-            self.source_url = (hf_source_url(source or meta.get("url")) or
-                               (source if valid_download_url(source) else None))
+        return checkpoint.restore_resume_identity(self, meta, MIN_THREADS, MAX_THREADS)
 
     def _default_layout(self, threads=None):
-        threads = self.thread_limit if threads is None else threads
-        chunk = (self.total + threads - 1) // threads
-        return [(idx, start, min(start + chunk, self.total) - 1)
-                for idx, start in enumerate(range(0, self.total, chunk))]
+        return checkpoint.default_layout(self, threads)
 
     def _restore_progress(self, downloaded):
         """从元数据恢复各区间进度；缺失或越界的值夹到 [0, 区间长度]。"""
-        self._segment_downloaded = {}
-        downloaded = downloaded if isinstance(downloaded, dict) else {}
-        for idx, start, end in self._segments:
-            length = (end - start + 1) if end is not None else None
-            try:
-                value = int(downloaded.get(str(idx), 0))
-            except (TypeError, ValueError, OverflowError):
-                value = 0
-            value = max(0, value)
-            if length is not None:
-                value = min(value, length)
-            self._segment_downloaded[idx] = value
+        return checkpoint.restore_progress(self, downloaded)
 
     def _restore_segment_layout(self, layout):
-        invalid = "断点分片布局无效，已保留现有分片"
-        if not self._use_range or type(self.total) is not int or not isinstance(layout, list):
-            raise IOError(invalid)
-        next_start = 0
-        ids = set()
-        segments = []
-        for segment in layout:
-            if (not isinstance(segment, list) or len(segment) != 3
-                    or any(type(value) is not int for value in segment)):
-                raise IOError(invalid)
-            idx, start, end = segment
-            if idx < 0 or idx in ids or start != next_start or not start <= end < self.total:
-                raise IOError(invalid)
-            ids.add(idx)
-            next_start = end + 1
-            segments.append((idx, start, end))
-        if not segments or next_start != self.total:
-            raise IOError(invalid)
-        self._segments = segments
+        return checkpoint.restore_segment_layout(self, layout)
 
     def _cleanup(self, *, strict=False):
         """删除数据文件、旧版分片、元数据与合并临时文件。"""
-        if not self.final_path:
-            return
-        candidates = [self._data_path(), self._meta_path(), self._meta_path() + ".tmp",
-                      self.final_path + ".tdm.tmp"] + self._legacy_parts()
-        for path in candidates:
-            try:
-                os.remove(path)
-            except FileNotFoundError:
-                pass
-            except OSError:
-                if strict:
-                    raise
+        return checkpoint.cleanup(self, strict=strict)
 
     # -------------------- 探测 --------------------
 
