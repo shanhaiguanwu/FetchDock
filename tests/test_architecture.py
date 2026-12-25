@@ -12,6 +12,7 @@ LINE_LIMITS = {
     "hls_downloader.py": 500,
     "dash_downloader.py": 550,
     "video_downloader.py": 350,
+    "task_factory.py": 100,
     "ui/__init__.py": 50,
     "ui/bridge_coordinator.py": 600,
     "ui/common.py": 50,
@@ -25,6 +26,7 @@ LINE_LIMITS = {
     "ui/sidebar.py": 250,
     "ui/task_queue.py": 650,
     "ui/theme_tokens.py": 150,
+    "ui/update_controller.py": 250,
     "ui/widgets.py": 500,
 }
 FORBIDDEN_DOMAIN_IMPORTS = {
@@ -32,7 +34,8 @@ FORBIDDEN_DOMAIN_IMPORTS = {
     "download_history", "queue_table", "window_frame",
 }
 DOWNLOAD_DOMAIN = (
-    "downloader.py", "hls_downloader.py", "dash_downloader.py", "video_downloader.py",
+    "downloader.py", "hls_downloader.py", "dash_downloader.py",
+    "video_downloader.py", "task_factory.py",
 )
 
 
@@ -124,6 +127,12 @@ class ArchitectureTests(unittest.TestCase):
                      "META_VERSION", "make_command_refresh", "valid_download_url",
                      "AntiBotBlockedError", "PartialDownloadError", "CancelledError"):
             self.assertTrue(hasattr(downloader, name), "downloader." + name)
+        for method in ("attempt_token", "has_parts", "prepare_for_restart",
+                       "persistence_snapshot", "restore_transfer_mode",
+                       "has_live_worker", "replace_url", "switch_source",
+                       "checkpoint_bytes", "set_thread_limit"):
+            self.assertTrue(hasattr(downloader.DownloadTask, method),
+                            "DownloadTask." + method)
         for name in ("DownloaderApp", "detect_kind", "load_config", "save_config",
                      "load_tasks", "save_tasks", "APP_DATA_DIR", "CONFIG_PATH",
                      "TASKS_PATH", "STATE_CN", "human_size", "human_eta",

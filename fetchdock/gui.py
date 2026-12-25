@@ -17,7 +17,7 @@ import json
 import os
 import queue
 import sys
-import threading
+import threading  # 兼容测试对 fetchdock.gui.threading 的 patch
 import time
 from pathlib import Path
 
@@ -26,7 +26,7 @@ import tkinter.font as tkfont
 from tkinter import ttk
 
 from . import app_config
-from . import updater
+from . import updater  # 兼容测试对 fetchdock.gui.updater 的 patch
 from .app_version import VERSION
 from .download_history import DownloadHistory
 from .formatting import STATE_CN, human_eta, human_size, in_progress, state_label
@@ -35,7 +35,7 @@ from .paths import APP_ROOT
 from .settings_pages import build_pages as _build_settings_pages
 from .task_factory import detect_kind
 from .ui import (bridge_coordinator, detail_panel, mirror_panel, presenter,
-                 queue_interactions, queue_page, sidebar, task_queue)
+                 queue_interactions, queue_page, sidebar, task_queue, update_controller)
 from .ui.bridge_coordinator import BRIDGE_AVAILABLE, BrowserBridge
 from .ui.common import download_limit as _download_limit
 from .ui_theme import (FONTS, THEME_LABELS, Theme, apply_theme, ask_yes_no,
@@ -123,11 +123,7 @@ class DownloaderApp(tk.Tk):
         self._reconnect_token = None
         self._bridge_ids = {}         # id(task) -> 桥接任务 ID
         self._bridge_tasks = {}       # 桥接任务 ID -> task
-        self._update_lock = threading.Lock()
-        self._applying_update = False
-        self._update_events = queue.Queue()
-        self._update_busy = False
-        self._pending_update = None
+        self._update_state = update_controller.UpdateState()
         # 镜像测速：探测失败后由后台线程测速，主线程只负责弹窗
         self._mirror_queue = queue.Queue()
         self._mirror_prompted = set()        # id(task)，每个任务只弹一次
@@ -519,89 +515,90 @@ class DownloaderApp(tk.Tk):
         persisted["theme"] = self.theme_mode
         save_config(persisted)
 
+    # -------------------- 自动更新（兼容委托） --------------------
+
+    @property
+    def _update_busy(self):
+        return self._update_state_data().busy
+
+    @_update_busy.setter
+    def _update_busy(self, value):
+        self._update_state_data().busy = bool(value)
+
+    @property
+    def _pending_update(self):
+        return self._update_state_data().pending
+
+    @_pending_update.setter
+    def _pending_update(self, value):
+        self._update_state_data().pending = value
+
+    @property
+    def _update_events(self):
+        return self._update_state_data().events
+
+    @_update_events.setter
+    def _update_events(self, value):
+        self._update_state_data().events = value
+
+    @property
+    def _update_lock(self):
+        return self._update_state_data().lock
+
+    @_update_lock.setter
+    def _update_lock(self, value):
+        self._update_state_data().lock = value
+
+    @property
+    def _applying_update(self):
+        return self._update_state_data().applying
+
+    @_applying_update.setter
+    def _applying_update(self, value):
+        self._update_state_data().applying = bool(value)
+
+    def _update_state_data(self):
+        state = self.__dict__.get("_update_state")
+        if state is None:
+            state = update_controller.UpdateState()
+            self.__dict__["_update_state"] = state
+        return state
+
+    def _update_collaborator(self):
+        controller = self.__dict__.get("_update_collab")
+        if controller is None:
+            controller = update_controller.UpdateController(
+                state=self._update_state_data(),
+                set_status=lambda text: self.update_status.set(text),
+                log=lambda text: self._log(text),
+                install_blocked=lambda: self._update_install_blocked(),
+                on_close=lambda: self._on_close(),
+                schedule_after=lambda delay, _callback: self.after(delay, self._auto_update),
+                version=VERSION)
+            self.__dict__["_update_collab"] = controller
+        return controller
+
+    def _update_install_blocked(self):
+        return update_controller.installation_blocked(
+            tasks=self.tasks, removed_tasks=self._removed_http_tasks,
+            bridge_queue=self._bridge_queue, bridge_folders=self._bridge_folder_items)
+
     def _set_update_token(self):
-        self._open_settings("token")
+        return self._open_settings("token")
 
     def _save_update_token(self):
-        value = self._token_var.get().strip()
-        self._token_error.set("")
-        if not value:
-            self._token_error.set("请输入令牌。")
-            return
-        try:
-            updater.save_token(value)
-        except updater.UpdateError as error:
-            self._token_error.set(str(error))
-            return
-        self._token_var.set("")
-        self._token_error.set("已保存。")
-        self._check_updates()
+        return self._update_collaborator().save_token(
+            self._token_var.get(), error=self._token_error.set,
+            clear_input=lambda: self._token_var.set(""))
 
     def _auto_update(self):
-        self._check_updates(automatic=True)
-        self.after(6 * 60 * 60 * 1000, self._auto_update)
+        return self._update_collaborator().auto_update()
 
     def _check_updates(self, automatic=False):
-        if self._update_busy or self._pending_update:
-            return
-        self._update_busy = True
-        self.update_status.set("正在检查更新…")
-
-        def work():
-            try:
-                release = updater.check_release()
-                if release is None:
-                    self._update_events.put(("latest", None))
-                    return
-                root = Path(sys.executable).resolve().parent
-                failed = root / ".updates" / "failed-version.txt"
-                if automatic and failed.exists() and failed.read_text(encoding="ascii").strip() == release["version"]:
-                    raise updater.UpdateError("此版本上次安装失败，已停止自动重试。请查看安装日志后点击“检查更新”重试。")
-                self._update_events.put(("downloading", release["version"]))
-                path = updater.download_release(release, root)
-                self._update_events.put(("ready", (release, path)))
-            except updater.UpdateError as error:
-                self._update_events.put(("error", str(error)))
-            except Exception:
-                self._update_events.put(("error", "更新未完成，请检查网络和更新凭据后重试。"))
-        threading.Thread(target=work, daemon=True, name="fetchdock-update").start()
+        return self._update_collaborator().check(automatic=automatic)
 
     def _process_updates(self):
-        while not self._update_events.empty():
-            kind, value = self._update_events.get_nowait()
-            if kind == "downloading":
-                self.update_status.set("正在下载 %s…" % value)
-                continue
-            self._update_busy = False
-            if kind == "ready":
-                self._pending_update = value
-            elif kind == "latest":
-                self.update_status.set("%s · 已是最新版本" % VERSION)
-            else:
-                self.update_status.set("更新暂不可用，详见运行日志")
-                self._log(value)
-        if not self._pending_update or not self._update_lock.acquire(blocking=False):
-            return False
-        try:
-            if (not self._bridge_queue.empty() or self._bridge_folder_items
-                    or any(task.has_live_worker() for task in self._removed_http_tasks) or any(task.state in
-                    ("running", "probing", "merging", "queued") for task in self.tasks)):
-                self.update_status.set("新版已下载，等待任务完成后自动更新")
-                return False
-            self._applying_update = True
-        finally:
-            self._update_lock.release()
-        release, path = self._pending_update
-        try:
-            updater.launch_installer(path, release, Path(sys.executable).resolve().parent, os.getpid())
-        except Exception:
-            self._applying_update = False
-            self._pending_update = None
-            self.update_status.set("自动安装未启动，请重新检查更新")
-            self._log("自动安装未启动，现有版本继续运行。")
-            return False
-        self._on_close()
-        return True
+        return self._update_collaborator().process()
 
     def _refresh_help_text(self):
         return (

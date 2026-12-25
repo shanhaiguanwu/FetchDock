@@ -18,6 +18,12 @@ def has_live_worker(task):
     return worker is not None and worker.is_alive()
 
 
+def attempt_token(task):
+    """Identify the current download attempt by worker and URL."""
+    with task._state_lock:
+        return task._worker, task.url
+
+
 def start(task):
     """启动下载（异步，立即返回）。"""
     if task.state not in ("idle", "error", "expired"):
@@ -143,6 +149,40 @@ def cancel(task, keep_parts=False):
         return                      # 工作线程已经清理过
     with task._lock:
         task._cleanup()
+
+
+def prepare_for_restart(task):
+    """Reset pause/cancel gates so a task with a replaced URL can run again."""
+    with task._state_lock:
+        task._pause_evt.set()
+        task._cancel_evt.clear()
+
+
+def persistence_snapshot(task):
+    """Copy the fields needed to persist a pending task under the progress lock."""
+    with task._lock:
+        return {
+            "state": task.state,
+            "url": task.url,
+            "output_dir": task.output_dir,
+            "filename": task.filename or "",
+            "total": task.total,
+            "threads": thread_limit(task),
+            "extra_headers": dict(task.extra_headers) if task.extra_headers else {},
+            "reject_webpage": bool(task.reject_webpage),
+            "source_url": task.source_url,
+            "pending_url": task._pending_url,
+            "pending_browser_headers": (dict(task._pending_browser_headers)
+                                        if task._pending_browser_headers is not None else None),
+            "pending_mirror_url": task._pending_mirror_url,
+        }
+
+
+def restore_transfer_mode(task, *, use_range=True, degraded=False):
+    """Restore transfer-mode flags recorded in an imported .tdm.json file."""
+    with task._state_lock:
+        task._use_range = bool(use_range)
+        task._degraded = bool(degraded)
 
 
 def log(task, msg):

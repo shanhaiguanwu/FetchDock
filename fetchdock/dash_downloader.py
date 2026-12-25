@@ -84,6 +84,8 @@ class DashDownloader:
 
     def start(self):
         os.makedirs(self.output_dir, exist_ok=True)
+        self._pause_evt.set()
+        self._cancel_evt.clear()
         self._worker = threading.Thread(target=self._run, daemon=True)
         self._worker.start()
 

@@ -6,7 +6,6 @@ import sqlite3
 import time
 import urllib.parse
 import urllib.request
-from contextlib import nullcontext
 from tkinter import filedialog, ttk
 
 import tkinter as tk
@@ -220,8 +219,8 @@ def _import_resume_meta(app, show_message):
                            proxy=proxy, source_url=meta.get("source_url"))
     task.total = total
     task.final_path = os.path.join(output_dir, filename)
-    task._use_range = bool(meta.get("use_range", True))
-    task._degraded = bool(meta.get("degraded", False))
+    task.restore_transfer_mode(use_range=bool(meta.get("use_range", True)),
+                               degraded=bool(meta.get("degraded", False)))
     task.state = "paused"
     app._register_task(task, "http", 0, proxy=proxy, restored=True)
     app._save_pending_tasks()
@@ -265,14 +264,40 @@ def _save_pending_tasks(app, save_tasks, detect_kind):
     records = []
     for task in app.tasks:
         is_http = isinstance(task, DownloadTask)
-        # HTTP 换源同时修改地址和请求头，保存时必须读取同一份状态。
-        with task._lock if is_http else nullcontext():
-            if task.state == "done":
-                app._remember_completed_task(task)
-                continue
-            if task.state == "cancelled":
-                continue
-            options = app.task_options.get(id(task), {})
+        # HTTP 换源同时修改地址和请求头，保存时读取同一份持锁快照。
+        snapshot = task.persistence_snapshot() if is_http else None
+        state = snapshot["state"] if snapshot is not None else task.state
+        if state == "done":
+            app._remember_completed_task(task)
+            continue
+        if state == "cancelled":
+            continue
+        options = app.task_options.get(id(task), {})
+        if snapshot is not None:
+            url = snapshot["url"]
+            rec = {
+                "url": url,
+                "output_dir": snapshot["output_dir"],
+                "kind": options.get("kind", detect_kind(url)),
+                "threads": snapshot["threads"],
+                "rate": options.get("rate", 0),
+                "proxy": options.get("proxy", ""),
+                "filename": snapshot["filename"],
+                "total": snapshot["total"],
+            }
+            if snapshot["extra_headers"]:
+                rec["extra_headers"] = dict(snapshot["extra_headers"])
+            if snapshot["reject_webpage"]:
+                rec["reject_webpage"] = True
+            if snapshot["source_url"]:
+                rec["source_url"] = snapshot["source_url"]
+            if snapshot["pending_url"]:
+                rec["pending_url"] = snapshot["pending_url"]
+                if snapshot["pending_browser_headers"] is not None:
+                    rec["pending_browser_headers"] = dict(snapshot["pending_browser_headers"])
+            if snapshot["pending_mirror_url"]:
+                rec["pending_mirror_url"] = snapshot["pending_mirror_url"]
+        else:
             rec = {
                 "url": task.url,
                 "output_dir": task.output_dir,
@@ -286,18 +311,6 @@ def _save_pending_tasks(app, save_tasks, detect_kind):
             extra = getattr(task, "extra_headers", None)
             if extra:
                 rec["extra_headers"] = dict(extra)
-            if is_http:
-                rec["threads"] = task.thread_limit
-                if task.reject_webpage:
-                    rec["reject_webpage"] = True
-                if task.source_url:
-                    rec["source_url"] = task.source_url
-                if task._pending_url:
-                    rec["pending_url"] = task._pending_url
-                    if task._pending_browser_headers is not None:
-                        rec["pending_browser_headers"] = dict(task._pending_browser_headers)
-                if task._pending_mirror_url:
-                    rec["pending_mirror_url"] = task._pending_mirror_url
         records.append(rec)
     app._save_completed_history()
     save_tasks(records)
@@ -456,11 +469,11 @@ def _begin_browser_reconnect(app, show_message, task):
         app._browser_reconnect[0].lift()
         return
 
-    attempt = (task._worker, task.url)
+    attempt = task.attempt_token()
 
     def available():
         return (task in app.tasks and task.state in ("paused", "expired", "error")
-                and (task._worker, task.url) == attempt)
+                and task.attempt_token() == attempt)
 
     if not available():
         return

@@ -22,6 +22,7 @@
 `fetchdock/downloader.py` 保留 `DownloadTask` 编排与统计接口，同时作为兼容门面：
 
 - 继续导出 `http_open`、文件名函数、错误类型、续链函数与检查点常量；
+- 对外提供 `attempt_token`、`has_parts`、`prepare_for_restart`、`persistence_snapshot`、`restore_transfer_mode` 等受控公开接口，供界面层安全读取或调整任务状态；
 - 保留 `_plan`、`_preallocate`、`_run_segments`、`_download_segment`、`_run`、`_handle_expiry`、`_finalize` 等同名转发方法；
 - 转发时显式传入 `http_open`、`CHUNK_SIZE`、`MIN_SPLIT_SIZE`、`MAX_RETRY`、`EXPIRY_MAX_ATTEMPTS`、`open` 等依赖，保证原有导入和 monkeypatch 目标继续生效。
 
@@ -36,6 +37,7 @@
 | `task_queue.py` | 任务创建/恢复/持久化、并行限制、暂停继续、换址、取消删除、目录设置 |
 | `bridge_coordinator.py` | 浏览器桥接、扩展任务流、aria2 RPC、TLS 开关 |
 | `mirror_panel.py` | 镜像测速提示、手动测速、过期换址 |
+| `update_controller.py` | 更新检查、后台下载、自动安装协调与令牌保存 |
 | `presenter.py` | `_tick` 主循环、统计/详情/分段/日志刷新 |
 | `common.py` | 取消状态、徽章样式、下载限制与占位任务 |
 | `theme_tokens.py`、`shapes.py`、`widgets.py`、`dialogs.py` | 主题令牌、形状与进度绘制、ttk 样式应用、对话框与标题栏 |
@@ -56,11 +58,11 @@
 `tests/test_architecture.py` 检查这些边界：
 
 1. 大文件行数预算，按当前基线向上取整到 50 行，避免模块继续膨胀：
-   - `gui.py` ≤ 1200、`downloader.py` ≤ 500、`ui_theme.py` ≤ 80；
+   - `gui.py` ≤ 1200、`downloader.py` ≤ 500、`ui_theme.py` ≤ 80、`task_factory.py` ≤ 100；
    - `hls_downloader.py` ≤ 500、`dash_downloader.py` ≤ 550、`video_downloader.py` ≤ 350；
-   - `ui/__init__.py` ≤ 50、`ui/bridge_coordinator.py` ≤ 600、`ui/common.py` ≤ 50、`ui/detail_panel.py` ≤ 300、`ui/dialogs.py` ≤ 150、`ui/mirror_panel.py` ≤ 300、`ui/presenter.py` ≤ 250、`ui/queue_interactions.py` ≤ 350、`ui/queue_page.py` ≤ 500、`ui/shapes.py` ≤ 150、`ui/sidebar.py` ≤ 250、`ui/task_queue.py` ≤ 650、`ui/theme_tokens.py` ≤ 150、`ui/widgets.py` ≤ 500。
-2. 下载域不导入 `gui`、`ui`、`ui_theme` 等界面模块。范围包括 `fetchdock/download/`、`downloader.py`、`hls_downloader.py`、`dash_downloader.py` 和 `video_downloader.py`。检查看完整模块路径，因此 `import fetchdock.gui` 与 `from fetchdock.ui import ...` 也会被拒绝。
+   - `ui/__init__.py` ≤ 50、`ui/bridge_coordinator.py` ≤ 600、`ui/common.py` ≤ 50、`ui/detail_panel.py` ≤ 300、`ui/dialogs.py` ≤ 150、`ui/mirror_panel.py` ≤ 300、`ui/presenter.py` ≤ 250、`ui/queue_interactions.py` ≤ 350、`ui/queue_page.py` ≤ 500、`ui/shapes.py` ≤ 150、`ui/sidebar.py` ≤ 250、`ui/task_queue.py` ≤ 650、`ui/theme_tokens.py` ≤ 150、`ui/update_controller.py` ≤ 250、`ui/widgets.py` ≤ 500。
+2. 下载域不导入 `gui`、`ui`、`ui_theme` 等界面模块。范围包括 `fetchdock/download/`、`downloader.py`、`hls_downloader.py`、`dash_downloader.py`、`video_downloader.py` 和 `task_factory.py`。检查看完整模块路径，因此 `import fetchdock.gui` 与 `from fetchdock.ui import ...` 也会被拒绝。
 3. `fetchdock/ui/*.py` 不反向导入顶层门面 `ui_theme`（含 `from ..ui_theme`、`import fetchdock.ui_theme` 与 `from fetchdock import ui_theme`）。
-4. `downloader`、`gui`、`ui_theme` 三个兼容门面保留既有公开导出名称。
+4. `downloader`、`gui`、`ui_theme` 三个兼容门面保留既有公开导出名称，`DownloadTask` 保留受控公开接口（并由 `tests/test_ui_task_access.py` 约束界面层不得直接触碰其私有字段）。
 
 这些检查随 `python -m unittest discover` 一起运行。
