@@ -42,15 +42,11 @@ def page_resume(app, page):
 
 
 def page_proxy(app, page):
+    from .ui import proxy_settings
     app.advanced_panel = ttk.Frame(page)
     app.advanced_panel.pack(fill="both", expand=True)
     ttk.Label(app.advanced_panel, text="代理（可选）").pack(anchor="w")
-    app.proxy_var = tk.StringVar(value=str(app._cfg.get("proxy", "")))
-    ttk.Entry(app.advanced_panel, textvariable=app.proxy_var, width=42).pack(fill="x", pady=(6, 4))
-    app.proxy_hint_var = tk.StringVar(value="")
-    ttk.Label(app.advanced_panel, textvariable=app.proxy_hint_var, wraplength=480,
-              style="Muted.Small.TLabel").pack(anchor="w")
-    app.proxy_var.trace_add("write", app._on_proxy_change)
+    proxy_settings.build_proxy_selector(app, app.advanced_panel)
     ttk.Label(app.advanced_panel, text="续链命令（可选）").pack(anchor="w", pady=(16, 0))
     app.refresh_cmd_var = tk.StringVar(value=str(app._cfg.get("refresh_cmd", "")))
     app._refresh_command = app.refresh_cmd_var.get()

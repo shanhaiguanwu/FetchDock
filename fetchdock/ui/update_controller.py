@@ -1,5 +1,6 @@
 """Update check, download and install coordination for the desktop app."""
 from dataclasses import dataclass, field
+import inspect
 import os
 from pathlib import Path
 import queue
@@ -8,6 +9,7 @@ import threading
 
 from .. import updater
 from ..app_version import VERSION
+from ..proxy_detect import parse_proxy_config
 
 AUTO_UPDATE_INTERVAL_MS = 6 * 60 * 60 * 1000
 BUSY_TASK_STATES = ("running", "probing", "merging", "queued")
@@ -46,7 +48,8 @@ class UpdateController:
 
     def __init__(self, *, state, set_status, log=None, install_blocked=None,
                  on_close=None, schedule_after=None, version=VERSION,
-                 executable=None, updater_module=None, thread_factory=None):
+                 executable=None, updater_module=None, thread_factory=None,
+                 proxy_getter=None):
         self.state = state if state is not None else UpdateState()
         self._set_status = set_status
         self._log = log or (lambda _message: None)
@@ -57,6 +60,7 @@ class UpdateController:
         self._executable = executable
         self._updater = updater_module if updater_module is not None else updater
         self._thread_factory = thread_factory
+        self._proxy_getter = proxy_getter
 
     @property
     def events(self):
@@ -82,6 +86,27 @@ class UpdateController:
         executable = self._executable if self._executable is not None else sys.executable
         return Path(executable).resolve().parent
 
+    def _request_proxy(self):
+        """在主线程读取代理配置（""=跟随系统，"direct"=直连，其余为代理 URL）。"""
+        if self._proxy_getter is None:
+            return ""
+        try:
+            return parse_proxy_config(self._proxy_getter())
+        except Exception:
+            return ""
+
+    @staticmethod
+    def _call_updater(func, *args, proxy="", **kwargs):
+        """显式代理配置只传给支持 proxy 参数的 updater，保持旧版/测试替身兼容。"""
+        if proxy:
+            try:
+                accepts = "proxy" in inspect.signature(func).parameters
+            except (TypeError, ValueError):
+                accepts = False
+            if accepts:
+                kwargs["proxy"] = proxy
+        return func(*args, **kwargs)
+
     def check(self, automatic=False):
         """Start one background update check; ignored while busy or a release is pending."""
         if self.state.busy or self.state.pending:
@@ -91,10 +116,11 @@ class UpdateController:
         events = self.state.events
         updater_module = self._updater
         root = self._executable_root()
+        proxy = self._request_proxy()
 
         def work():
             try:
-                release = updater_module.check_release()
+                release = self._call_updater(updater_module.check_release, proxy=proxy)
                 if release is None:
                     events.put(("latest", None))
                     return
@@ -104,7 +130,7 @@ class UpdateController:
                     raise updater_module.UpdateError(
                         "此版本上次安装失败，已停止自动重试。请查看安装日志后点击“检查更新”重试。")
                 events.put(("downloading", release["version"]))
-                path = updater_module.download_release(release, root)
+                path = self._call_updater(updater_module.download_release, release, root, proxy=proxy)
                 events.put(("ready", (release, path)))
             except updater_module.UpdateError as error:
                 events.put(("error", str(error)))

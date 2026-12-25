@@ -14,6 +14,7 @@ import urllib.parse
 import urllib.request
 
 from .app_version import VERSION
+from .proxy_detect import DIRECT, parse_proxy_config
 
 REPOSITORY = "shanhaiguanwu/FetchDock"
 API = "https://api.github.com/repos/" + REPOSITORY
@@ -104,7 +105,18 @@ class SafeRedirect(urllib.request.HTTPRedirectHandler):
         return redirected
 
 
-def open_github(url, token=None, binary=False):
+def _opener(proxy=None):
+    """按代理配置创建携带安全重定向的 opener：""=跟随系统，"direct"=直连，URL=显式代理。"""
+    proxy = parse_proxy_config(proxy)
+    handlers = [SafeRedirect()]
+    if proxy == DIRECT:
+        handlers.append(urllib.request.ProxyHandler({}))
+    elif proxy:
+        handlers.append(urllib.request.ProxyHandler({"http": proxy, "https": proxy}))
+    return urllib.request.build_opener(*handlers)
+
+
+def open_github(url, token=None, binary=False, proxy=None):
     parsed = urllib.parse.urlsplit(url)
     base = "/repos/" + REPOSITORY + "/releases"
     if (parsed.scheme != "https" or parsed.netloc != "api.github.com" or parsed.fragment
@@ -116,7 +128,7 @@ def open_github(url, token=None, binary=False):
         headers["Authorization"] = "Bearer " + token
     request = urllib.request.Request(url, headers=headers)
     try:
-        return urllib.request.build_opener(SafeRedirect()).open(request, timeout=60)
+        return _opener(proxy).open(request, timeout=60)
     except urllib.error.HTTPError as error:
         if error.code in (401, 403, 404):
             if token is None:
@@ -128,7 +140,7 @@ def open_github(url, token=None, binary=False):
                     if rate_limited:
                         raise UpdateError("GitHub 匿名访问已达限额，请稍后重试或配置更新凭据。") from None
                     raise
-                return open_github(url, saved_token, binary)
+                return open_github(url, saved_token, binary, proxy=proxy)
             raise UpdateError("无法访问更新仓库，请检查 GitHub 凭据是否过期或缺少仓库 Contents 读取权限。") from None
         raise UpdateError("更新服务暂时不可用，请稍后重试。") from None
     except (urllib.error.URLError, TimeoutError):
@@ -163,11 +175,11 @@ def select_release(releases, current=VERSION):
     return max(candidates, key=lambda item: version_tuple(item["version"]), default=None)
 
 
-def check_release(current=VERSION, token=None):
+def check_release(current=VERSION, token=None, proxy=None):
     releases = []
     url = API + "/releases?per_page=100"
     while url:
-        with open_github(url, token) as response:
+        with open_github(url, token, proxy=proxy) as response:
             raw = response.read(8 * 1024**2 + 1)
             if len(raw) > 8 * 1024**2:
                 raise UpdateError("更新元数据过大，已停止。")
@@ -188,7 +200,7 @@ def verify_installer(path, release):
         return hashlib.file_digest(stream, "sha256").hexdigest() == release["sha256"]
 
 
-def download_release(release, install_dir, token=None):
+def download_release(release, install_dir, token=None, proxy=None):
     cache = Path(install_dir) / ".updates"
     cache.mkdir(parents=True, exist_ok=True)
     for previous in cache.glob("download-*.part"):
@@ -205,7 +217,7 @@ def download_release(release, install_dir, token=None):
     descriptor, temporary = tempfile.mkstemp(dir=cache, prefix="download-", suffix=".part")
     try:
         total = 0
-        with os.fdopen(descriptor, "wb") as stream, open_github(release["url"], token, binary=True) as response:
+        with os.fdopen(descriptor, "wb") as stream, open_github(release["url"], token, binary=True, proxy=proxy) as response:
             while chunk := response.read(1024**2):
                 total += len(chunk)
                 if total > release["size"]:

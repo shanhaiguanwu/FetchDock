@@ -567,6 +567,10 @@ class DownloaderApp(tk.Tk):
             self.__dict__["_update_state"] = state
         return state
 
+    def _update_proxy_setting(self):
+        var = self.__dict__.get("proxy_var")
+        return var.get() if var is not None else ""
+
     def _update_collaborator(self):
         controller = self.__dict__.get("_update_collab")
         if controller is None:
@@ -577,7 +581,8 @@ class DownloaderApp(tk.Tk):
                 install_blocked=lambda: self._update_install_blocked(),
                 on_close=lambda: self._on_close(),
                 schedule_after=lambda delay, _callback: self.after(delay, self._auto_update),
-                version=VERSION)
+                version=VERSION,
+                proxy_getter=self._update_proxy_setting)
             self.__dict__["_update_collab"] = controller
         return controller
 

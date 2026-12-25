@@ -2,6 +2,8 @@
 import json
 import os
 
+from .proxy_detect import FOLLOW_SYSTEM, parse_proxy_config
+
 APP_DATA_DIR = os.path.join(os.getenv("APPDATA", os.path.expanduser("~")),
                             "tdm_downloader")
 CONFIG_PATH = os.path.join(APP_DATA_DIR, "settings.json")
@@ -17,6 +19,11 @@ def load_config(path=None):
         return data if isinstance(data, dict) else {}
     except Exception:
         return {}
+
+
+def load_proxy_setting(path=None):
+    """读取并规范化代理配置：""=跟随系统，"direct"=直连，其余为显式代理地址。"""
+    return parse_proxy_config(load_config(path).get("proxy", FOLLOW_SYSTEM))
 
 
 def save_config(cfg, path=None, data_dir=None):

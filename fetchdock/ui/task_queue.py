@@ -12,6 +12,7 @@ import tkinter as tk
 
 from ..downloader import DownloadTask, infer_filename, make_command_refresh
 from ..formatting import in_progress
+from ..proxy_detect import DIRECT, parse_proxy_config, valid_proxy_url
 from ..task_factory import build_task
 from ..transfer import normalize_item
 from .common import CANCELLABLE_STATES, PendingTask, download_limit
@@ -23,15 +24,24 @@ def _on_proxy_change(app, *_args):
 
 
 def _refresh_proxy_hint(app):
-    """代理框留空时 urllib 会跟随系统环境变量代理——这里显示实际生效方式。"""
+    """显示当前代理设置的实际生效方式：跟随系统、直连或显式代理。"""
     try:
-        if app.proxy_var.get().strip():
-            app.proxy_hint_var.set("")
+        if getattr(app, "_proxy_ui_custom", False):
+            custom = app.__dict__.get("proxy_custom_var")
+            if custom is None or not valid_proxy_url(custom.get()):
+                app.proxy_hint_var.set("请输入自定义代理地址（以 http://、https:// 或 socks5:// 开头）")
+                return
+        setting = parse_proxy_config(app.proxy_var.get())
+        if setting == DIRECT:
+            app.proxy_hint_var.set("(直连：不使用任何代理)")
+            return
+        if setting:
+            app.proxy_hint_var.set("(使用代理 %s)" % setting)
             return
         proxies = urllib.request.getproxies()
         p = proxies.get("https") or proxies.get("http") or ""
         app.proxy_hint_var.set(
-            "(跟随系统 %s)" % p if p else "(直连)")
+            "(跟随系统 %s)" % p if p else "(跟随系统：未检测到系统代理，将直接连接)")
     except Exception:
         app.proxy_hint_var.set("")
 
@@ -39,17 +49,19 @@ def _refresh_proxy_hint(app):
 def _log_proxy_status(app):
     """启动时把「实际走不走代理」写进日志，避免代理设置被误解。"""
     try:
-        manual = app.proxy_var.get().strip()
-        if manual:
-            app._log("网络代理：已手动设置 %s" % manual)
-            return
-        proxies = urllib.request.getproxies()
-        p = proxies.get("https") or proxies.get("http") or ""
-        if p:
-            app._log("网络代理：未填写，正在跟随系统环境变量代理 %s"
-                      "（想强制直连，请在代理框填 direct）" % p)
+        setting = parse_proxy_config(app.proxy_var.get())
+        if setting == DIRECT:
+            app._log("网络代理：不使用代理（直连）")
+        elif setting:
+            app._log("网络代理：已手动设置 %s" % setting)
         else:
-            app._log("网络代理：直连（未使用代理）")
+            proxies = urllib.request.getproxies()
+            p = proxies.get("https") or proxies.get("http") or ""
+            if p:
+                app._log("网络代理：未填写，正在跟随系统环境变量代理 %s"
+                         "（想强制直连，请在代理设置中选择“不使用代理（直连）”）" % p)
+            else:
+                app._log("网络代理：直连（未使用代理）")
     except Exception:
         pass
 
