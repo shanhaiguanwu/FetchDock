@@ -4,6 +4,7 @@ import re
 import urllib.parse
 import urllib.request
 from .. import tls_backend
+from ..proxy_detect import DIRECT, parse_proxy_config
 
 DEFAULT_UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -64,23 +65,24 @@ def is_loopback_or_private(url):
 def http_open(req, timeout=SOCKET_TIMEOUT, proxy=None, context=None):
     """统一的 HTTP 请求入口：支持可选代理（形如 http://127.0.0.1:7897）。
 
-    proxy 为空时与 urllib.request.urlopen 行为一致（跟随系统 HTTP(S)_PROXY），
-    但**回环与内网地址例外**：这类请求总是直连，因为把 127.0.0.1 交给代理几乎
-    总是错的（本地测试服务、内网 NAS 等会因此失败）。
-    proxy="direct" 表示强制直连：不使用任何代理（忽略环境变量）。
+    proxy 为空（None 或 ""）时与 urllib.request.urlopen 行为一致（跟随系统
+    HTTP(S)_PROXY），但**回环与内网地址例外**：这类请求总是直连，因为把
+    127.0.0.1 交给代理几乎总是错的（本地测试服务、内网 NAS 等会因此失败）。
+    proxy="direct" 表示强制直连：使用空 ProxyHandler({})，忽略系统/环境变量代理。
 
     若用户显式启用了可选的 TLS 指纹后端（tls_backend），优先走它；后端不可用
     或请求失败时静默退回 urllib，保证默认行为完全不变。
     """
     url = req.full_url if hasattr(req, "full_url") else str(req)
-    if proxy is None and is_loopback_or_private(url):
-        proxy = "direct"                        # 本机/内网：绝不走系统代理
+    proxy = parse_proxy_config(proxy)
+    if not proxy and is_loopback_or_private(url):
+        proxy = DIRECT                           # 本机/内网：绝不走系统代理
     if tls_backend.enabled():
         try:
-            return tls_backend.open_request(req, timeout=timeout, proxy=proxy)
+            return tls_backend.open_request(req, timeout=timeout, proxy=proxy or None)
         except tls_backend.TlsBackendUnavailable:
             pass                                    # 退回 urllib，不打断下载
-    if proxy == "direct":
+    if proxy == DIRECT:
         handlers = [urllib.request.ProxyHandler({})]
         if context is not None:
             handlers.append(urllib.request.HTTPSHandler(context=context))

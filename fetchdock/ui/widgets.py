@@ -311,6 +311,29 @@ def _configure(style, root, t):
         ("Entry.padding", {"sticky": "nsew", "children": [
             ("Entry.textarea", {"sticky": "nsew"})]})]})])
 
+    # ------------------------------------------------------------- combobox
+    select_arrow = chevron(False)
+    style.element_create("ProxyCombobox.arrow", "image", select_arrow, border=0, padding=0,
+                         sticky="", width=arrow, height=arrow)
+    element("ProxyCombobox.field", field, [("disabled", field_disabled), ("focus", field_focus),
+                                           ("active", field), ("readonly", field)], outer,
+            padding=field_pad)
+    style.layout("Proxy.TCombobox", [("ProxyCombobox.field", {"sticky": "nsew", "children": [
+        ("Combobox.padding", {"expand": "1", "sticky": "nsew", "children": [
+            ("Combobox.textarea", {"sticky": "nswe"})]}),
+        ("ProxyCombobox.arrow", {"side": "right", "sticky": "ns"})]})])
+    style.configure("Proxy.TCombobox", font=FONTS["body"], foreground=t.foreground,
+                    fieldbackground=t.input_fill, background=t.input_fill,
+                    arrowcolor=t.muted_foreground, padding=0, borderwidth=0, relief="flat",
+                    insertcolor=t.foreground)
+    style.map("Proxy.TCombobox",
+              foreground=[("disabled", t.disabled_text), ("readonly", t.foreground)],
+              fieldbackground=[("disabled", mix(t.input_fill, t.card, 0.5)),
+                               ("readonly", t.input_fill)],
+              background=[("active", t.input_fill), ("readonly", t.input_fill)],
+              selectbackground=[("readonly", t.input_fill)],
+              selectforeground=[("readonly", t.foreground)])
+
     # -------------------------------------------------------- checkbox, switch
     box = px(16)
     box_outer = box + 2 * band
@@ -451,6 +474,10 @@ def apply_theme(root, mode):
     root.configure(background=t.background)
     root.option_add("*selectBackground", t.primary)
     root.option_add("*selectForeground", t.primary_foreground)
+    root.option_add("*TCombobox*Listbox.background", t.popover)
+    root.option_add("*TCombobox*Listbox.foreground", t.popover_foreground)
+    root.option_add("*TCombobox*Listbox.selectBackground", t.primary)
+    root.option_add("*TCombobox*Listbox.selectForeground", t.primary_foreground)
     if os.name == "nt":
         root.after_idle(lambda: _titlebar(root, mode))
     return style
