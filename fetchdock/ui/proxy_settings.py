@@ -1,6 +1,7 @@
 """代理选择下拉框：与主题一致的 Combobox、后台异步识别本机代理与自定义输入。"""
 import queue
 import threading
+import urllib.request
 
 import tkinter as tk
 from tkinter import ttk
@@ -265,3 +266,46 @@ def build_proxy_selector(app, parent):
     app.proxy_var.trace_add("write", lambda *_: _on_proxy_var_write(app))
     app._refresh_proxy_hint()
     start_proxy_detection(app)
+
+
+def refresh_proxy_hint(app):
+    """显示当前代理设置的实际生效方式：跟随系统、直连或显式代理。"""
+    try:
+        if getattr(app, "_proxy_ui_custom", False):
+            custom = app.__dict__.get("proxy_custom_var")
+            if custom is None or not proxy_detect.valid_proxy_url(custom.get()):
+                app.proxy_hint_var.set("请输入自定义代理地址（以 http://、https:// 或 socks5:// 开头）")
+                return
+        setting = proxy_detect.parse_proxy_config(app.proxy_var.get())
+        if setting == proxy_detect.DIRECT:
+            app.proxy_hint_var.set("(直连：不使用任何代理)")
+            return
+        if setting:
+            app.proxy_hint_var.set("(使用代理 %s)" % setting)
+            return
+        proxies = urllib.request.getproxies()
+        p = proxies.get("https") or proxies.get("http") or ""
+        app.proxy_hint_var.set(
+            "(跟随系统 %s)" % p if p else "(跟随系统：未检测到系统代理，将直接连接)")
+    except Exception:
+        app.proxy_hint_var.set("")
+
+
+def log_proxy_status(app):
+    """启动时把「实际走不走代理」写进日志，避免代理设置被误解。"""
+    try:
+        setting = proxy_detect.parse_proxy_config(app.proxy_var.get())
+        if setting == proxy_detect.DIRECT:
+            app._log("网络代理：不使用代理（直连）")
+        elif setting:
+            app._log("网络代理：已手动设置 %s" % setting)
+        else:
+            proxies = urllib.request.getproxies()
+            p = proxies.get("https") or proxies.get("http") or ""
+            if p:
+                app._log("网络代理：未填写，正在跟随系统环境变量代理 %s"
+                         "（想强制直连，请在代理设置中选择“不使用代理（直连）”）" % p)
+            else:
+                app._log("网络代理：直连（未使用代理）")
+    except Exception:
+        pass

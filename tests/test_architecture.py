@@ -20,6 +20,7 @@ LINE_LIMITS = {
     "ui/dialogs.py": 150,
     "ui/mirror_panel.py": 300,
     "ui/presenter.py": 250,
+    "ui/proxy_settings.py": 350,
     "ui/queue_interactions.py": 350,
     "ui/queue_page.py": 500,
     "ui/shapes.py": 150,

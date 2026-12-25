@@ -8,13 +8,12 @@ import time
 import tkinter as tk
 from tkinter import filedialog, ttk
 
+from . import checkpoint_scanner as scanner
 from .app_config import (
     build_refresh_command,
     refresh_cmd_from_config,
     refresh_cmd_status,
 )
-
-from . import checkpoint_scanner as scanner
 from .formatting import human_size
 from .ui.widgets import Scrollbar
 
