@@ -11,14 +11,12 @@ from tkinter import filedialog, ttk
 
 import tkinter as tk
 
-from ..dash_downloader import DashDownloader
 from ..downloader import DownloadTask, infer_filename, make_command_refresh
 from ..formatting import in_progress
-from ..hls_downloader import HlsDownloader
+from ..task_factory import build_task
 from ..transfer import normalize_item
-from ..ui_theme import TextPrompt, _titlebar
-from ..video_downloader import VideoDownloader
 from .common import CANCELLABLE_STATES, PendingTask, download_limit
+from .dialogs import TextPrompt, _titlebar
 
 
 def _on_proxy_change(app, *_args):
@@ -106,27 +104,11 @@ def _add_task(app, show_message, detect_kind):
 
 def _make_task(app, url, out, threads, rate, kind, filename=None, proxy='', extra_headers=None, source_url=None):
     """按任务类型构造下载器，供新建与恢复共用。"""
-    refresh = app._refresh_hook()
-    if kind == "hls":
-        return HlsDownloader(url, out, filename=filename, max_workers=threads,
-                             proxy=proxy, refresh=refresh,
-                             extra_headers=extra_headers,
-                             on_log=app._enqueue_log, on_state=app._enqueue_state)
-    if kind == "dash":
-        return DashDownloader(url, out, filename=filename, max_workers=threads,
-                              proxy=proxy, refresh=refresh,
-                              extra_headers=extra_headers,
-                              on_log=app._enqueue_log, on_state=app._enqueue_state)
-    if kind == "video":
-        return VideoDownloader(url, out, max_workers=threads,
-                               max_rate=rate, proxy=proxy,
-                               extra_headers=extra_headers,
-                               on_log=app._enqueue_log)
-    return DownloadTask(url, out, threads=threads, max_rate=rate,
-                        filename=filename, on_log=app._enqueue_log,
-                        on_state=app._enqueue_state, proxy=proxy,
-                        refresh=refresh, extra_headers=extra_headers, source_url=source_url,
-                        on_probe_failed=app._on_probe_failed)
+    return build_task(url, out, threads, rate, kind, proxy,
+                      refresh=app._refresh_hook(), on_log=app._enqueue_log,
+                      filename=filename, extra_headers=extra_headers,
+                      source_url=source_url, on_state=app._enqueue_state,
+                      on_probe_failed=app._on_probe_failed)
 
 
 def _register_task(app, task, kind, rate, proxy='', restored=False, queued=False):

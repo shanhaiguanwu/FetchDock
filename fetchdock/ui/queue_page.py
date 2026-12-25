@@ -7,7 +7,8 @@ import tkinter.font as tkfont
 
 from ..queue_table import QueueOverlay
 from ..raster import scaled
-from ..ui_theme import FONTS, Scrollbar, style_tree
+from .theme_tokens import FONTS
+from .widgets import Scrollbar, style_tree
 
 
 def _build_queue_page(app, host):

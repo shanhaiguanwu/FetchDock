@@ -13,7 +13,7 @@ from .. import mirror_source
 from ..downloader import DownloadTask
 from ..formatting import human_size
 from ..transfer import redact_log
-from ..ui_theme import TextPrompt
+from .dialogs import TextPrompt
 
 
 def _auto_mirror_enabled(app):

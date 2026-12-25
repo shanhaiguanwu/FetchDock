@@ -16,59 +16,31 @@ tkinter 中文图形界面（黑白下载工作台）
 import json
 import os
 import queue
-import re
-import sqlite3
-import subprocess
-import time
-import threading
-import urllib.parse
-import urllib.request
 import sys
-from concurrent.futures import Future
-from contextlib import nullcontext
+import threading
+import time
 from pathlib import Path
+
 import tkinter as tk
-from tkinter import ttk, filedialog
 import tkinter.font as tkfont
-import secrets
+from tkinter import ttk
 
 from . import app_config
-from .formatting import STATE_CN, human_eta, human_size, in_progress, state_label
-from .settings_pages import build_pages as _build_settings_pages
-from .downloader import (DownloadTask, make_command_refresh, http_open,
-                        DEFAULT_UA, infer_filename, sanitize_filename)
-from .diagnostics import DIAGNOSES, failure_kind
-from .download_history import DownloadHistory, HistoryWindow
-from .batch_import import BatchImportWindow
-from .hls_downloader import HlsDownloader
-from .dash_downloader import DashDownloader
-from .video_downloader import VideoDownloader, is_video_url
-from .ui_theme import (FONTS, THEME_LABELS, Scrollbar, TextPrompt, Theme, _titlebar, apply_theme,
-                       ask_yes_no, draw_progress, image_from_rows, rounded_rows, show_message,
-                       style_tree, sync_titlebar, wrap_text)
-from .icons import icon_image
-from .raster import clear_shapes, scaled
-from .window_frame import extend_caption, set_caption_layout
-from .queue_table import QueueOverlay
-from .transfer import normalize_item, redact_log
-from .app_version import VERSION
-from .paths import APP_ROOT
 from . import updater
-from . import tls_backend
-from . import mirror_source
-from .aria2_rpc import Aria2Service
+from .app_version import VERSION
+from .download_history import DownloadHistory
+from .formatting import STATE_CN, human_eta, human_size, in_progress, state_label
+from .icons import icon_image
+from .paths import APP_ROOT
+from .settings_pages import build_pages as _build_settings_pages
+from .task_factory import detect_kind
 from .ui import (bridge_coordinator, detail_panel, mirror_panel, presenter,
                  queue_interactions, queue_page, sidebar, task_queue)
-from .ui.common import (CANCELLABLE_STATES as _CANCELLABLE_STATES,
-                        LIVE_STYLES as _LIVE_STYLES, PendingTask as _PendingTask,
-                        download_limit as _download_limit)
-
-try:
-    from .browser_bridge import BrowserBridge
-    BRIDGE_AVAILABLE = True
-except Exception:            # 桥接模块缺失时 GUI 仍可正常使用
-    BrowserBridge = None
-    BRIDGE_AVAILABLE = False
+from .ui.bridge_coordinator import BRIDGE_AVAILABLE, BrowserBridge
+from .ui.common import download_limit as _download_limit
+from .ui_theme import (FONTS, THEME_LABELS, Theme, apply_theme, ask_yes_no,
+                       show_message, sync_titlebar, wrap_text)
+from .window_frame import extend_caption, set_caption_layout
 
 PAGE_TITLES = {"queue": "下载队列", "resume": "恢复断点任务", "proxy": "代理与自动续链",
                "mirror": "镜像测速", "theme": "主题", "bridge": "浏览器增强",
@@ -97,16 +69,13 @@ def save_tasks(tasks):
     app_config.save_tasks(tasks, TASKS_PATH, APP_DATA_DIR)
 
 
-def detect_kind(url):
-    """根据 URL 后缀/域名自动判断下载类型。"""
-    low = url.lower().split("#", 1)[0].split("?", 1)[0]
-    if low.endswith(".m3u8"):
-        return "hls"
-    if low.endswith(".mpd"):
-        return "dash"
-    if is_video_url(url):
-        return "video"
-    return "http"
+__all__ = [
+    "APP_DATA_DIR", "CONFIG_PATH", "TASKS_PATH", "PAGE_TITLES",
+    "DownloaderApp", "detect_kind", "load_config", "save_config",
+    "load_tasks", "save_tasks", "run_gui",
+    "STATE_CN", "human_size", "human_eta", "state_label", "in_progress",
+    "show_message", "ask_yes_no", "BRIDGE_AVAILABLE", "BrowserBridge",
+]
 
 
 class DownloaderApp(tk.Tk):

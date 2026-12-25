@@ -14,7 +14,8 @@ from tkinter import filedialog
 from .. import tls_backend
 from ..app_version import VERSION
 from ..aria2_rpc import Aria2Service
-from ..downloader import DownloadTask, DEFAULT_UA, http_open, sanitize_filename
+from .. import downloader
+from ..downloader import DownloadTask, DEFAULT_UA, sanitize_filename
 from ..transfer import normalize_item, redact_log
 from .common import CANCELLABLE_STATES, PendingTask
 
@@ -424,8 +425,8 @@ def _bridge_precheck(app, url, extra_headers, expected=None):
             if str(k).lower() != "range":
                 headers[str(k)] = str(v)
         req = urllib.request.Request(url, headers=headers)
-        resp = http_open(req, timeout=3 if expected else 6,
-                         proxy=app._bridge_proxy_cache or None)
+        resp = downloader.http_open(req, timeout=3 if expected else 6,
+                                    proxy=app._bridge_proxy_cache or None)
         try:
             ctype = (resp.headers.get("Content-Type") or "").lower()
             size = None
