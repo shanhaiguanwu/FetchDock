@@ -54,6 +54,9 @@ from .download import checkpoint
 from .download.checkpoint import DATA_SUFFIX, META_SUFFIX, META_VERSION, PART_SUFFIX
 from .download import probe
 from .download import segments
+from .download import worker
+from .download import lifecycle
+from .download import flow
 
 # ---------------------------------------------------------------------------
 # 常量
@@ -192,149 +195,43 @@ class DownloadTask:
 
     @property
     def thread_limit(self):
-        return self._thread_limit_override or self.threads
+        return lifecycle.thread_limit(self)
 
     def set_thread_limit(self, limit):
-        self._thread_limit_override = max(MIN_THREADS, min(int(limit), MAX_THREADS))
+        return lifecycle.set_thread_limit(self, limit, MIN_THREADS, MAX_THREADS)
 
     def has_live_worker(self):
-        worker = self._worker
-        return worker is not None and worker.is_alive()
+        return lifecycle.has_live_worker(self)
 
     def start(self):
         """启动下载（异步，立即返回）。"""
-        if self.state not in ("idle", "error", "expired"):
-            return
-        os.makedirs(self.output_dir, exist_ok=True)
-        previous = self._worker
-        if previous is not None and previous.is_alive():
-            if not (self._pending_url or self._pending_mirror_url):
-                return
-            # A paused worker must release its handles without deleting the checkpoint.
-            self._keep_parts = True
-            self._cancel_evt.set()
-        self._pause_evt.set()
-        self._set_state("probing")
-
-        def run():
-            if previous is not None and previous.is_alive():
-                previous.join()
-            if self.state == "cancelled":
-                return
-            self._cancel_evt.clear()
-            self._keep_parts = False
-            self._run()
-
-        self._worker = threading.Thread(target=run, daemon=True,
-                                        name="task-%s" % id(self))
-        self._worker.start()
+        return lifecycle.start(self)
 
     def replace_url(self, url, *, browser_headers=None):
         """暂存候选地址；工作线程校验通过后才提交，不在 GUI 线程联网。"""
-        if not valid_download_url(url):
-            raise ValueError("请输入有效的 HTTP/HTTPS 下载地址")
-        with self._lock:
-            self._pending_mirror_url = None
-            self._pending_url = hf_source_url(url) or url
-            self._pending_browser_headers = dict(browser_headers) if browser_headers is not None else None
+        return lifecycle.replace_url(self, url, browser_headers=browser_headers)
 
     def switch_source(self, url):
         """暂存用户确认的换源；下载线程校验镜像后才丢弃原断点。"""
-        if not valid_download_url(url):
-            raise ValueError("请输入有效的 HTTP/HTTPS 下载地址")
-        if url in (self.url, self.source_url):
-            raise ValueError("镜像地址与原下载源相同")
-        if self.state not in ("idle", "error", "expired"):
-            raise RuntimeError("仅可为新任务或失败的任务更换下载源")
-        self._pending_url = None
-        self._pending_browser_headers = None
-        self._pending_mirror_url = url
+        return lifecycle.switch_source(self, url)
 
     def checkpoint_bytes(self):
         """换源时会丢弃的已知进度，含还未进入分段下载的恢复记录。"""
         return checkpoint.checkpoint_bytes(self)
 
     def _adopt_mirror(self, url, source_url=None):
-        self.extra_headers.clear()
-        self.context = None
-        self.reject_webpage = True
-        self.source_url = source_url
-        self.url = url
-        self._pending_mirror_url = None
+        return lifecycle.adopt_mirror(self, url, source_url)
 
     def _probe_mirror(self):
-        url = self._pending_mirror_url
-        try:
-            total, ranges, etag, cd, ctype, final_url = self._probe_url(url, mirror=True)
-        except Exception as exc:
-            if self._cancel_evt.is_set():
-                raise CancelledError() from exc
-            self._pending_mirror_url = None
-            raise IOError("镜像校验失败（已保留原地址和分片）：%s" % exc) from exc
-        self._pause_evt.wait()
-        dropped = self.checkpoint_bytes()
-        with self._lock:
-            if self._cancel_evt.is_set():
-                raise CancelledError()
-            self._cleanup(strict=True)
-            self.total = None
-            self._etag = None
-            self._content_type = None
-            self._downloaded = 0
-            self._resume_bytes = 0
-            self._segment_downloaded = {}
-            self._segments = []
-            self._use_range = True
-            self._degraded = False
-            self._refresh_rounds = 0
-            self._refresh_strikes = 0
-            self._refresh_last_bytes = None
-            self._adopt_mirror(url)
-        self._log("已切换下载源并清空已有分片（丢弃 %d 字节）: %s"
-                  % (dropped, url))
-        return total, ranges, infer_filename(url, cd), ctype, etag, final_url
+        return flow.probe_mirror(self)
 
     def pause(self):
         """暂停下载（保留分片与元数据，可继续）。"""
-        with self._state_lock:
-            if self.state in ("running", "probing"):
-                self._set_state("paused")
-                self._pause_evt.clear()
+        return lifecycle.pause(self)
 
     def resume(self):
         """从暂停/错误/已过期状态继续（保留已有分片续传）。"""
-        if self.state not in ("paused", "error", "expired"):
-            return
-        if self._pending_url:
-            self._set_state("idle")
-            self.start()
-            return
-        if self.state == "paused":
-            worker = self._worker
-            if worker is not None and worker.is_alive():
-                # 暂停时工作线程可能停在分片循环或探测后的暂停检查点，唤醒即可继续。
-                with self._state_lock:
-                    if self.state != "paused":
-                        return
-                    self._pause_evt.set()
-                    self._set_state("running")
-                return
-            # 从上次程序启动恢复的任务没有工作线程，需要重新启动；
-            # _run 会读取已有 .part 文件并自动跳过已下载的数据。
-            self._pause_evt.set()
-            self._cancel_evt.clear()
-            self.error = None
-            self._set_state("idle")
-            self.start()
-        else:
-            # error / expired：重新启动一条新线程（保留分片续传）
-            self._pause_evt.set()
-            self._cancel_evt.clear()
-            self.error = None
-            if self._worker is not None and self._worker.is_alive():
-                self._worker.join(timeout=5)
-            self._set_state("idle")
-            self.start()
+        return lifecycle.resume(self)
 
     def cancel(self, keep_parts=False):
         """取消下载。默认清理数据文件与元数据；keep_parts=True 时保留以便日后续传。
@@ -342,51 +239,19 @@ class DownloadTask:
         清理由工作线程在退出前完成（它在 finally 里看到取消标志后再删），
         这里只在它已结束或超时未退出时兜底，避免与正在写入的分片线程竞争。
         """
-        self._keep_parts = bool(keep_parts)
-        with self._state_lock:
-            self._cancel_evt.set()
-            self._pause_evt.set()       # 唤醒所有等待中的分片线程
-            self._set_state("cancelled")
-        if keep_parts:
-            return
-        worker = self._worker
-        if worker is not None and worker.is_alive() and worker is not threading.current_thread():
-            worker.join(timeout=3)
-        if not keep_parts and self.final_path and not self._has_parts():
-            return                      # 工作线程已经清理过
-        with self._lock:
-            self._cleanup()
+        return lifecycle.cancel(self, keep_parts=keep_parts)
 
     # -------------------- 内部实现 --------------------
 
     def _log(self, msg):
-        if self._on_log:
-            try:
-                self._on_log("[%s] %s" % (time.strftime("%H:%M:%S"), redact_log(msg, self.extra_headers)))
-            except Exception:
-                pass
+        return lifecycle.log(self, msg)
 
     def _set_state(self, state):
-        self.state = state
-        if self._on_state:
-            try:
-                self._on_state(state)
-            except Exception:
-                pass
+        return lifecycle.set_state(self, state)
 
     def _enter_running(self):
         """进入运行态；探测期间若已暂停则等待恢复，不覆盖暂停状态。"""
-        while True:
-            with self._state_lock:
-                if self._cancel_evt.is_set():
-                    raise CancelledError()
-                if self._pause_evt.is_set() and self.state != "paused":
-                    if self.state != "running":
-                        self._set_state("running")
-                    return
-            self._pause_evt.wait()
-            if self._cancel_evt.is_set():
-                raise CancelledError()
+        return lifecycle.enter_running(self)
 
     def _data_path(self):
         """单一数据文件路径：所有分片按偏移写入其中，完成后重命名为目标文件。"""
@@ -450,179 +315,7 @@ class DownloadTask:
 
     def _run(self):
         """任务主线程：探测 -> 恢复/规划 -> 分段下载 -> 合并 -> 完成。"""
-        self._log("开始探测: %s" % self.url)
-        with self._state_lock:
-            if self.state in ("idle", "probing"):
-                self._set_state("probing")
-        self._refresh_rounds = 0
-        self._refresh_strikes = 0
-        self._refresh_last_bytes = None
-        self._segments = []
-        self._segment_downloaded = {}
-        try:
-            meta = None
-            browser_probe = None
-            if self.filename:
-                self.final_path = os.path.join(self.output_dir, self.filename)
-                meta = self._load_meta()
-                self._restore_resume_identity(meta)
-                # 断点可能已写入镜像地址，而队列尚未保存换源结果。
-                if (self._pending_mirror_url and meta and self._has_parts()
-                        and valid_download_url(meta.get("url"))
-                        and self._pending_mirror_url in (meta["url"], meta.get("source_url"))):
-                    with self._lock:
-                        self._adopt_mirror(meta["url"], meta.get("source_url"))
-            if self._pending_url:
-                candidate, browser_headers = self._pending_url, self._pending_browser_headers
-                try:
-                    if browser_headers is None:
-                        ok, why = self._validate_new_url(candidate)
-                        if not ok:
-                            raise IOError(why)
-                    else:
-                        browser_probe = self._probe_browser_reconnect(candidate, browser_headers, meta)
-                        if self._cancel_evt.is_set():
-                            raise CancelledError()
-                except CancelledError:
-                    raise
-                except Exception as exc:
-                    with self._lock:
-                        if self._pending_url != candidate or self._pending_browser_headers is not browser_headers:
-                            return
-                        if self._cancel_evt.is_set():
-                            raise CancelledError() from exc
-                        self._pending_url = self._pending_browser_headers = None
-                    message = redact_log(str(exc), browser_headers)
-                    raise IOError("换址校验失败：%s（已保留原地址和分片）" % message) from None
-                with self._lock:
-                    if self._pending_url != candidate or self._pending_browser_headers is not browser_headers:
-                        return
-                    if self._cancel_evt.is_set():
-                        raise CancelledError()
-                    self._pending_url = self._pending_browser_headers = None
-                    self.url = candidate
-                    self.source_url = hf_source_url(candidate) or self.source_url
-                    if browser_headers is not None:
-                        self.extra_headers = browser_headers
-            # 探测；若链接已过期且配置了续链方式，自动换新地址后重探
-            while True:
-                if browser_probe is not None:
-                    total, accept_ranges, etag, cd, ctype, final_url = browser_probe
-                    filename = infer_filename(self.url, cd)
-                    break
-                if self._pending_mirror_url:
-                    total, accept_ranges, filename, ctype, etag, final_url = self._probe_mirror()
-                    break
-                try:
-                    total, accept_ranges, filename, ctype, etag, final_url = self._probe()
-                    break
-                except urllib.error.HTTPError as e:
-                    if is_expiry_http_error(e):
-                        self.error = describe_expiry(e)
-                        self._log("探测失败：%s，尝试自动续链..." % self.error)
-                        if self._handle_expiry():
-                            continue
-                        return
-                    self._notify_probe_failed(e)
-                    raise
-                except Exception as e:
-                    # 连接类失败（DNS/超时/TLS/连接重置）：通知界面可发起镜像测速
-                    self._notify_probe_failed(e)
-                    raise
-            if self._cancel_evt.is_set():
-                raise CancelledError()
-            if hf_source_url(self.source_url) and "html" in ctype.lower():
-                self._set_expired("HF 返回了网页而不是文件，请检查来源地址和登录权限；已有分片已保留")
-                return
-            pure_url = self.url.split("?", 1)[0].split("#", 1)[0].lower()
-            if (self.reject_webpage and mirror_source.is_html_response(ctype) and
-                    not pure_url.endswith((".html", ".htm", ".xhtml", ".shtml"))):
-                raise IOError("链接返回了网页。若要保存网页，请关闭扩展的「安全检查」后重新提交。")
-            if not self.filename:
-                self.filename = filename
-            self.final_path = os.path.join(self.output_dir, self.filename)
-            # 全新任务且最终文件已存在时自动重命名，避免覆盖
-            meta = self._load_meta()
-            if self._has_parts():
-                self._restore_resume_identity(meta)
-                if not self.total:
-                    raise IOError("缺少断点文件身份信息，已保留分片；请确认来源后重新下载")
-                ok, why = self._check_identity(total, accept_ranges, etag, ctype)
-                if not ok:
-                    raise IOError("续传校验失败：%s（已保留分片）" % why)
-            else:
-                self.filename = unique_filename(self.output_dir, self.filename)
-            self.final_path = os.path.join(self.output_dir, self.filename)
-            self.total = total
-            self._etag = etag
-            self._content_type = ctype
-            if browser_probe is not None:
-                # The newly supplied credentials belong to the new entry, not the old one.
-                self.source_url = hf_source_url(self.url)
-            if valid_download_url(final_url) and self.url != final_url:
-                # 保留用户最初给出的入口，不能只留下会过期的跳转结果。
-                self.source_url = self.source_url or self.url
-                self.url = final_url
-
-            if accept_ranges and total and total > 0:
-                self._use_range = True
-            else:
-                # 服务器不支持 Range / 大小未知 -> 降级单线程整包
-                self._log("服务器不支持 Range 或大小未知，降级为单线程整包下载")
-                self._use_range = False
-                self.threads = 1
-
-            self._plan()
-            self._enter_running()
-
-            while True:
-                result = self._run_segments()
-                if result == "ok":
-                    break
-                if result == "degrade":
-                    if browser_probe is not None and self._resume_bytes:
-                        raise IOError("新地址停止支持分段下载，已保留断点")
-                    # 分片请求遇到服务器忽略 Range（返回 200）-> 清理后整包重下
-                    self._log("检测到服务器忽略 Range，自动降级为单线程整包下载")
-                    self._cleanup()
-                    self._use_range = False
-                    self.threads = 1
-                    self._resume_bytes = 0
-                    self._downloaded = 0
-                    self._segment_downloaded = {}
-                    self._segments = []
-                    self._plan()
-                    self._degraded = True
-                    continue
-                if result == "expired":
-                    # 下载源疑似过期：尝试自动续链，成功则用新地址继续
-                    self._log("检测到下载源可能已过期（%s），尝试自动续链..."
-                              % (self.error or "原因未知"))
-                    if self._handle_expiry():
-                        continue
-                    return
-                # result == "error"：分片失败，保留现场供续传
-                return
-
-            self._finalize()
-            self._set_state("done")
-            self._log("下载完成: %s" % self.final_path)
-        except CancelledError:
-            self._log("已取消下载")
-            # 分片线程都已退出，这里清理不会有竞争；keep_parts 时保留以便续传。
-            if not self._keep_parts and self.final_path:
-                with self._lock:
-                    self._cleanup()
-        except urllib.error.HTTPError as e:
-            if is_expiry_http_error(e):
-                self._set_expired("下载源已过期或失效（%s）。请更新下载地址后"
-                                  "从断点继续（已下载分片均保留）。" % describe_expiry(e))
-            else:
-                self._set_error(e)
-                self._log("下载失败: %s" % self.error)
-        except Exception as e:
-            self._set_error(e)
-            self._log("下载失败: %s" % e)
+        return flow.run(self)
 
     def _plan(self):
         """保留恢复的区间，否则为新旧任务生成初始区间；预分配数据文件。"""
@@ -638,152 +331,20 @@ class DownloadTask:
 
     def _run_segments(self):
         """按当前上限调度分片。返回 'ok' / 'degrade' / 'error' / 'expired'。"""
-        # 旧版分片已在 _plan 阶段迁移；这里只按进度表续传
-        self._resume_bytes = 0
-        for idx, _s, _e in self._segments:
-            self._resume_bytes += self._segment_downloaded.get(idx, 0)
-        with self._lock:
-            self._downloaded = 0
-            self._active_ends.clear()
-        if not self._save_meta():
-            raise IOError("无法保存分片布局，已保留现有分片")
-        self._last_time = time.time()
-        self._last_bytes = 0
-
-        pending = deque(self._segments)
-        results = []
-        active = set()
-        finished = threading.Event()
-        while True:
-            with self._lock:
-                if not results and not self._cancel_evt.is_set() and self._pause_evt.is_set():
-                    limit = self.thread_limit if self._use_range else 1
-                    for slot in range(limit):
-                        if len(active) >= limit:
-                            break
-                        if slot in active:
-                            continue
-                        segment = pending.popleft() if pending else self._split_active_segment()
-                        if segment is None:
-                            break
-                        idx, _start, end = segment
-                        self._active_ends[idx] = end
-                        worker = threading.Thread(target=self._segment_worker,
-                                                  args=(slot, segment, pending, results, active, finished),
-                                                  daemon=True, name="seg-%d" % slot)
-                        try:
-                            worker.start()
-                        except RuntimeError as exc:
-                            self._active_ends.pop(idx)
-                            results.append(exc)
-                            break
-                        active.add(slot)
-                if not active and (not pending or results or self._cancel_evt.is_set()):
-                    break
-            finished.wait(0.1)
-            finished.clear()
-        self._persist_progress(force=True)   # 所有写入已结束，保存最终进度
-
-        if self._cancel_evt.is_set():
-            raise CancelledError()
-        # 汇总结果：过期类错误优先处理（可走自动续链），其次是普通错误
-        err = None
-        expired = None
-        for r in results:
-            if r == "degrade":
-                return "degrade"
-            if is_expiry_error(r):
-                if expired is None:
-                    expired = r
-            elif err is None:
-                err = r
-        if expired is not None:
-            self.error = describe_expiry(expired)
-            return "expired"
-        if err is not None:
-            self._set_error(err)
-            self._log("分片下载失败: %s（已保留分片，可稍后重试续传）" % err)
-            return "error"
-        return "ok"
+        return worker.run_segments(self)
 
     # -------------------- 下载源过期 / 自动续链 --------------------
 
     def _set_error(self, error):
-        self.failure_kind = failure_kind(error)
-        self.error = str(error)
-        if isinstance(error, AntiBotBlockedError) and error.http_status is not None:
-            self.error = "HTTP %d · %s" % (error.http_status, self.error)
-        self._set_state("error")
+        return lifecycle.set_error(self, error)
 
     def _set_expired(self, msg):
         """进入「已过期」状态：保留分片，等待换新地址或配置续链命令。"""
-        self.error = msg
-        self._set_state("expired")
-        self._log(msg)
+        return lifecycle.set_expired(self, msg)
 
     def _handle_expiry(self):
         """下载源疑似过期：尝试自动续链。返回 True 表示已换新地址、可继续。"""
-        if self._cancel_evt.is_set():
-            raise CancelledError()
-        reason = self.error or "原因未知"
-        progress = self.downloaded_total()
-        if self._refresh_last_bytes is not None and progress <= self._refresh_last_bytes:
-            self._refresh_strikes += 1
-        else:
-            self._refresh_strikes = 0
-        self._refresh_last_bytes = progress
-        if self._refresh_strikes >= MAX_REFRESH_STRIKES:
-            self._set_expired("下载源持续过期（连续 %d 次自动续链后仍无下载进展）。"
-                              "请更新下载地址后从断点继续（已下载分片均保留）。"
-                              % self._refresh_strikes)
-            return False
-        if self._refresh_rounds >= MAX_REFRESH_ROUNDS:
-            self._set_expired("自动续链接连尝试 %d 次仍未完成下载。请更新下载地址后"
-                              "从断点继续（已下载分片均保留）。" % self._refresh_rounds)
-            return False
-        self._refresh_rounds += 1
-        if not self.source_url and self._refresh_hook is None:
-            self._set_expired("下载源已过期或失效（%s）。请更新下载地址后从断点继续"
-                              "（已下载分片均保留）。" % reason)
-            return False
-        self._log("尝试自动获取新的下载地址（第 %d 次）..." % self._refresh_rounds)
-        new_url = run_refresh_hook(self._refresh_hook, self.url, self._log)
-        if self._cancel_evt.is_set():
-            raise CancelledError()
-        if not new_url and self.source_url:
-            try:
-                headers = {"User-Agent": DEFAULT_UA, "Range": "bytes=0-0",
-                           "Accept-Encoding": "identity", "Cache-Control": "no-cache"}
-                self._merge_extra_headers(headers)
-                req = urllib.request.Request(self.source_url, headers=headers)
-                with http_open(req, proxy=self.proxy, context=self.context) as resp:
-                    new_url = resp.geturl()
-                if not valid_download_url(new_url):
-                    raise ValueError("原始下载入口返回了无效地址")
-            except Exception as exc:
-                if isinstance(exc, urllib.error.HTTPError):
-                    exc.close()
-                if self._cancel_evt.is_set():
-                    raise CancelledError() from exc
-                self._set_expired("重新访问原始下载入口失败：%s；已保留分片，可手动换址或检查登录权限" % exc)
-                return False
-        if self._cancel_evt.is_set():
-            raise CancelledError()
-        if not new_url:
-            self._set_expired("自动续链未获取到有效的新地址（%s）。请更新下载地址后"
-                              "从断点继续（已下载分片均保留）。" % reason)
-            return False
-        ok, why = self._validate_new_url(new_url)
-        if self._cancel_evt.is_set():
-            raise CancelledError()
-        if not ok:
-            self._set_expired("自动续链得到的新地址不可用：%s。请更新下载地址后"
-                              "从断点继续（已下载分片均保留）。" % why)
-            return False
-        self._log("已自动切换到新地址，从断点继续: %s" % new_url)
-        self.url = new_url
-        self._save_meta()
-        return True
+        return flow.handle_expiry(self, http_open, DEFAULT_UA, MAX_REFRESH_ROUNDS, MAX_REFRESH_STRIKES)
 
     def _validate_new_url(self, new_url):
         """校验续链得到的新地址与当前任务是否指向同一文件。返回 (ok, 原因)。"""
@@ -800,255 +361,40 @@ class DownloadTask:
         return segments.split_active_segment(self, MIN_SPLIT_SIZE)
 
     def _segment_worker(self, slot, segment, pending, results, active, finished):
-        idx, start, end = segment
-        problem = None
-        retired = False
-        try:
-            self._download_segment(idx, start, end, slot)
-        except _WorkerRetired:
-            retired = True
-        except CancelledError:
-            pass
-        except RangeNotSupportedError:
-            problem = "degrade"
-        except Exception as exc:
-            problem = exc
-        finally:
-            with self._lock:
-                end = self._active_ends.pop(idx)
-                if retired:
-                    pending.appendleft((idx, start, end))
-                if problem is not None:
-                    results.append(problem)
-                active.remove(slot)
-                finished.set()
+        return worker.segment_worker(self, slot, segment, pending, results, active, finished)
 
     def _download_segment(self, idx, start, end, slot):
         """下载区间 [start, end]（end 为 None 时到文件末尾），按偏移写入数据文件。"""
-        expected = None if end is None else (end - start + 1)
-        done = self._segment_downloaded.get(idx, 0)
-        with self._lock:
-            self._segment_downloaded[idx] = done
-        attempt = 0
-        while True:
-            if self._cancel_evt.is_set():
-                raise CancelledError()
-            self._pause_evt.wait()
-            if slot >= self.thread_limit:
-                raise _WorkerRetired()
-            with self._lock:
-                if self._cancel_evt.is_set():
-                    raise CancelledError()
-                end = self._active_ends.get(idx, end)
-            if end is not None:
-                expected = end - start + 1
-                if done >= expected:
-                    return
-            try:
-                done = self._download_one_attempt(idx, start, end, done, expected, slot)
-                return
-            except CancelledError:
-                raise
-            except (RangeNotSupportedError, UrlExpiredError, _WorkerRetired):
-                raise
-            except Exception as e:
-                # 尝试失败时以进度表为准：_download_one_attempt 每写一块都会更新它，
-                # 异常中断也能拿到真实写入数，下一次 Range 请求从正确的位置续传。
-                with self._lock:
-                    done = self._segment_downloaded.get(idx, done)
-                if not self._use_range and done > 0:
-                    # 整包模式无法从中间续传：从头重来
-                    self._log("单线程整包模式：从头重新下载（已有 %d 字节）" % done)
-                    with self._lock:
-                        self._resume_bytes = max(0, self._resume_bytes - done)
-                    done = 0
-                with self._lock:
-                    self._segment_downloaded[idx] = done
-                attempt += 1
-                expires_like = is_expiry_http_error(e)
-                if attempt >= (EXPIRY_MAX_ATTEMPTS if expires_like else MAX_RETRY):
-                    if expires_like:
-                        # 链接很可能已过期：交给主流程走自动续链 / 提示换址
-                        raise UrlExpiredError(describe_expiry(e)) from e
-                    raise
-                if expires_like:
-                    wait = attempt          # 过期类错误：1s、2s 快速重试后即上报
-                else:
-                    wait = min(2 ** attempt, 8)
-                self._log("区间 %d 第 %d 次重试（%s），%.1fs 后继续" % (idx, attempt, e, wait))
-                time.sleep(wait)
+        return worker.download_segment(self, idx, start, end, slot,
+                                        MAX_RETRY, EXPIRY_MAX_ATTEMPTS)
 
     def _persist_progress(self, force=False):
         """按时间节流把进度表写进元数据（每 2 秒最多一次）。
 
         进度表是续传的唯一依据；不落盘的话重启后会从区间起点重下。
         """
-        with self._lock:
-            now = time.monotonic()
-            if not force and now - self._meta_dirty < 2.0:
-                return
-            self._meta_dirty = now
-            self._save_meta()
+        return worker.persist_progress(self, force=force)
 
     def _open_data_file(self, truncate_to=None):
         """打开数据文件供当前线程写入；每个分片线程各持一个句柄，避免 seek 竞争。"""
-        path = self._data_path()
-        if not os.path.exists(path):
-            with open(path, "wb"):
-                pass
-        f = open(path, "r+b", buffering=0)
-        if truncate_to is not None:
-            f.seek(0)
-            f.truncate(truncate_to)
-        return f
+        return worker.open_data_file(self, truncate_to, open)
 
     def _download_one_attempt(self, idx, start, end, done, expected, slot=0):
         """执行一次区间下载尝试；返回实际写入的字节数（异常时也反映已写入进度）。"""
-        headers = {"User-Agent": DEFAULT_UA, "Accept": "*/*"}
-        if self._use_range and start is not None:
-            if end is not None:
-                headers["Range"] = "bytes=%d-%d" % (start + done, end)
-            else:
-                headers["Range"] = "bytes=%d-" % (start + done)
-        self._merge_extra_headers(headers)
-
-        req = urllib.request.Request(self.url, headers=headers)
-        try:
-            resp = http_open(req, proxy=self.proxy, context=self.context)
-        except urllib.error.HTTPError as e:
-            e.close()
-            if e.code == 416:
-                # 区间不可满足：说明该区间实际上已下完或文件已变化
-                if expected is not None and done >= expected:
-                    return done
-            raise
-        status = getattr(resp, "status", 200)
-        try:
-            ctype = resp.headers.get("Content-Type", "")
-            if (self.reject_webpage and mirror_source.is_html_response(ctype)
-                    and not mirror_source.is_html_response(self._content_type or "")):
-                raise UrlExpiredError("服务器返回了网页而不是文件内容（链接可能已过期）")
-            etag = resp.headers.get("ETag")
-            if (self._etag and etag and self._etag != etag
-                    and not self._etag.startswith("W/") and not etag.startswith("W/")):
-                raise IOError("文件内容指纹（ETag）已变化，已停止写入")
-            # 收到 Range 后必须返回精确的 206 区间。
-            if self._use_range and start is not None and expected is not None:
-                requested_start = start + done
-                content_range = resp.headers.get("Content-Range", "")
-                match = re.match(r"bytes\s+(\d+)-(\d+)/(\d+|\*)", content_range,
-                                 re.IGNORECASE)
-                if status != 206 or not match or int(match.group(1)) != requested_start:
-                    self._log("区间 %d 的 Range 响应无效（状态 %s，%s）"
-                              % (idx, status, content_range or "无 Content-Range"))
-                    ctype = (resp.headers.get("Content-Type") or "").lower()
-                    if ("text/html" in ctype
-                            and "text/html" not in (self._content_type or "").lower()):
-                        # 服务器把错误网页当内容返回（链接过期/需重新登录的典型表现）
-                        raise UrlExpiredError(
-                            "服务器返回了网页而不是文件内容（链接可能已过期）")
-                    # 主流程会清理不可信数据，并退回单线程完整下载。
-                    raise RangeNotSupportedError()
-                if int(match.group(2)) > end:
-                    raise PartialDownloadError(
-                        "区间 %d 响应范围超出请求: %s" % (idx, content_range))
-                if match.group(3) != "*" and int(match.group(3)) != self.total:
-                    raise PartialDownloadError("文件总大小已变化，已停止写入")
-            if self._cancel_evt.is_set():
-                raise CancelledError()
-            # 整包模式无法从中间续传：任何残留都从头重来；续传则从 done 处开始写。
-            f = self._open_data_file(None if self._use_range else done)
-            try:
-                f.seek((start or 0) + done)   # 未知大小时 start 为 None，整包从 0 起
-                while True:
-                    if self._cancel_evt.is_set():
-                        raise CancelledError()
-                    self._pause_evt.wait()
-                    if slot >= self.thread_limit:
-                        raise _WorkerRetired()
-                    chunk = resp.read(CHUNK_SIZE)
-                    if not chunk:
-                        break
-                    with self._lock:
-                        if self._cancel_evt.is_set():
-                            raise CancelledError()
-                        if expected is not None and done + len(chunk) > expected:
-                            raise PartialDownloadError(
-                                "区间 %d 返回的数据超出请求范围" % idx)
-                        # 正在读取的旧响应可能跨过刚拆出的边界，只写本区间仍拥有的字节。
-                        current_end = self._active_ends.get(idx, end)
-                        shortened = current_end != end
-                        if shortened:
-                            chunk = chunk[:current_end - start + 1 - done]
-                        if f.write(chunk) != len(chunk):
-                            raise IOError("写入下载数据未完成")
-                        done += len(chunk)
-                        self._downloaded += len(chunk)
-                        self._segment_downloaded[idx] = done
-                    if chunk:
-                        self._throttle(len(chunk))
-                        self._persist_progress()
-                    if shortened and done == current_end - start + 1:
-                        break
-            finally:
-                f.close()
-        finally:
-            resp.close()
-        # 校验区间完整性（短读保护）
-        with self._lock:
-            current_end = self._active_ends.get(idx, end)
-            final_expected = (current_end - (start or 0) + 1) if current_end is not None else None
-        if final_expected is not None and done < final_expected:
-            raise PartialDownloadError(
-                "区间 %d 短读: got %d / expect %d" % (idx, done, final_expected))
-        return done
+        return worker.download_one_attempt(self, idx, start, end, done, expected, slot,
+                                           http_open, CHUNK_SIZE)
 
     # -------------------- 限速 --------------------
 
     def _throttle(self, nbytes):
         """全局严格限速：每秒配额 max_rate 字节，超额线程等待窗口结束再续。"""
-        if self.max_rate <= 0:
-            return
-        while True:
-            with self._lock:
-                now = time.time()
-                if now - self._rate_start >= 1.0:
-                    self._rate_start = now
-                    self._rate_bytes = 0
-                self._rate_bytes += nbytes
-                if self._rate_bytes <= self.max_rate:
-                    return
-                # 配额用尽：回退本次计数，睡到窗口结束
-                self._rate_bytes -= nbytes
-                wait = (self._rate_start + 1.0) - now
-            if self._cancel_evt.is_set():
-                raise CancelledError()          # 限速等待期间被取消：立刻退出，不拖到窗口结束
-            if self._pause_evt.is_set():
-                self._pause_evt.wait(0.05)      # 暂停时让出 CPU，由外层循环决定何时继续
-                continue
-            if wait > 0:
-                self._pause_evt.wait(wait)      # 用事件等待替代 sleep：暂停/取消能立即唤醒
+        return worker.throttle(self, nbytes)
 
     # -------------------- 合并 --------------------
 
     def _finalize(self):
         """所有区间写完后：校验大小，把数据文件重命名为目标文件，清理元数据。"""
-        self._set_state("merging")       # 沿用状态名，界面显示「完成中」
-        with self._lock:
-            incomplete = [(idx, self._segment_downloaded.get(idx, 0), end - start + 1 if end is not None else None)
-                          for idx, start, end in self._segments
-                          if end is not None and self._segment_downloaded.get(idx, 0) < end - start + 1]
-        if incomplete:
-            raise IOError("有 %d 个区间未完成，无法合并" % len(incomplete))
-        data = self._data_path()
-        if self.total:
-            actual = os.path.getsize(data) if os.path.exists(data) else 0
-            if actual != self.total:
-                raise IOError("数据文件大小不一致：got %d / expect %d" % (actual, self.total))
-        with open(data, "r+b", buffering=0) as file:
-            os.fsync(file.fileno())
-        os.replace(data, self.final_path)
-        self._cleanup()
+        return flow.finalize(self, open)
 
     # -------------------- 统计 --------------------
 
