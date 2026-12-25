@@ -32,6 +32,7 @@ from .download_history import DownloadHistory
 from .formatting import STATE_CN, human_eta, human_size, in_progress, state_label
 from .icons import icon_image
 from .paths import APP_ROOT
+from . import settings_pages as _settings_pages
 from .settings_pages import (build_pages as _build_settings_pages,
                              render_native_host_status as _render_native_host_status)
 from .task_factory import detect_kind
@@ -465,6 +466,8 @@ class DownloaderApp(tk.Tk):
             self._paint_nav_row(name)
         if key == "queue":
             self._schedule_queue_density()
+        elif key == "resume":
+            self._scan_resume_checkpoints()
         elif key == "bridge":
             self._refresh_native_host_status()
 
@@ -808,6 +811,21 @@ class DownloaderApp(tk.Tk):
 
     def _import_resume_meta(self):
         return task_queue._import_resume_meta(self, show_message)
+
+    def _import_checkpoint_file(self, path):
+        return task_queue._import_checkpoint_file(self, show_message, path)
+
+    def _scan_resume_checkpoints(self, manual=False):
+        return _settings_pages.start_resume_scan(self, load_tasks, APP_DATA_DIR, manual)
+
+    def _poll_resume_scan(self):
+        return _settings_pages.poll_resume_scan(self)
+
+    def _restore_resume_checkpoint(self, candidate):
+        return _settings_pages.restore_resume_checkpoint(self, candidate, show_message)
+
+    def _locate_resume_task(self, target):
+        return _settings_pages.locate_resume_task(self, target, show_message)
 
     def _remember_completed_task(self, task):
         return task_queue._remember_completed_task(self, task)
