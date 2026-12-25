@@ -305,3 +305,16 @@ def throttle(task, nbytes):
             continue
         if wait > 0:
             task._pause_evt.wait(wait)      # 用事件等待替代 sleep：暂停/取消能立即唤醒
+
+
+def persist_progress(task, force=False):
+    """按时间节流把进度表写进元数据（每 2 秒最多一次）。
+
+    进度表是续传的唯一依据；不落盘的话重启后会从区间起点重下。
+    """
+    with task._lock:
+        now = time.monotonic()
+        if not force and now - task._meta_dirty < 2.0:
+            return
+        task._meta_dirty = now
+        task._save_meta()
