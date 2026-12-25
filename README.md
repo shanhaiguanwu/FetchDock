@@ -75,7 +75,7 @@ python -m tests.segment_test
 python tools/build_cloud.py --check
 ```
 
-全格式识别、批量推送和实际下载验证见[格式验证记录](docs/FORMAT_VERIFICATION.md)。安装 ffmpeg、ffprobe、yt-dlp 与测试依赖后运行 `node tests/format_test.cjs`。使用 `FETCHDOCK_TEST_PYTHON` 可指定解释器路径。测试使用隔离设置和本机服务，结果保存在 `.hallmark/formats-*/results.json`。
+Python 回归包含模块架构护栏（目录边界、兼容导出与大文件行数预算）。全格式识别、批量推送和实际下载验证见[格式验证记录](docs/FORMAT_VERIFICATION.md)。安装 ffmpeg、ffprobe、yt-dlp 与测试依赖后运行 `node tests/format_test.cjs`。使用 `FETCHDOCK_TEST_PYTHON` 可指定解释器路径。测试使用隔离设置和本机服务，结果保存在 `.hallmark/formats-*/results.json`。
 
 如需真实 GUI 启动联调：
 
@@ -100,6 +100,8 @@ python tools/build_cloud.py
 ```text
 FetchDock/
 ├── fetchdock/               # 桌面源码、图标与网盘请求策略
+│   ├── download/            # 下载核心：探测、检查点、分段调度、执行与生命周期
+│   └── ui/                  # 界面模块：侧栏、队列、任务、桥接、镜像、主题与对话框
 ├── browser_ext/             # 可直接加载的扩展和扩展测试
 ├── tests/                   # 桌面回归、冒烟和格式联调
 ├── docs/                    # 验证、架构和来源说明
@@ -110,6 +112,8 @@ FetchDock/
 ```
 
 `upstream/LinkSwift/` 保留原始导入快照，扩展构建使用 `upstream/LinkSwift-adapter/`。
+
+模块分层、兼容门面与架构护栏见[模块架构](docs/ARCHITECTURE.md)。
 
 ## 连接 aria2 网页客户端
 

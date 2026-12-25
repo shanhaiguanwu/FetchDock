@@ -4,7 +4,7 @@
 
 | 发行版 | 验证结果 | 覆盖范围 |
 | --- | --- | --- |
-| [Windows x64 2.0.7](https://github.com/shanhaiguanwu/FetchDock/releases/tag/FetchDock-v2.0.7) | 159 项 Python 回归通过，默认跳过 1 项需手动启用的源码 GUI 启动测试。72 项扩展测试通过。 | 分片、恢复、桥接、请求校验与扩展逻辑。 |
+| [Windows x64 2.0.15](https://github.com/shanhaiguanwu/FetchDock/releases/tag/FetchDock-v2.0.15) | 312 项 Python 回归通过（含 3 项模块架构护栏），默认跳过 1 项需手动启用的源码 GUI 启动测试。79 项扩展测试通过。 | 分片、恢复、桥接、请求校验、网盘模拟、模块架构与扩展逻辑。 |
 | Windows x64 2.0.7 安装包 | 隔离安装后运行桌面程序，验证原生消息、HTTP 文件字节、普通 HLS、AES-128 HLS、DASH 及附带媒体工具。 | 本机服务提供的测试文件与有效媒体。 |
 | Windows x64 2.0.7 自动更新 | 完整匿名下载 110,030,728 字节的安装包，SHA-256 与发布清单一致。在没有 GitHub 凭据的隔离桌面环境点击「检查更新」，显示「2.0.7 · 已是最新版本」。 | 独立仓库的公开下载地址和实际桌面检查更新。 |
 | [纯浏览器版 2.0.5](https://github.com/shanhaiguanwu/FetchDock/releases/tag/FetchDock-browser-v2.0.5) | 在隔离的 Edge 158 配置中，通过原生右键菜单下载 1 个文件，再批量下载 2 个勾选的网页资源。三个文件的内容与样本一致。 | Edge 中的普通 HTTP 文件下载与批量选择。 |
