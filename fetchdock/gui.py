@@ -612,12 +612,7 @@ class DownloaderApp(tk.Tk):
         return self._update_collaborator().process()
 
     def _refresh_help_text(self):
-        return (
-            "部分下载地址是临时授权链接，过一段时间就会失效。\n"
-            "续链命令在下载源过期时自动运行，并把新的下载地址打印在输出的最后一行。\n"
-            "示例：python D:/tools/get_new_link.py\n"
-            "旧地址通过环境变量 TDM_EXPIRED_URL 传入。留空时，过期会在这里提示你粘贴新地址。"
-        )
+        return app_config.refresh_cmd_help_text()
 
     def _bridge_help_text(self):
         from . import native_host

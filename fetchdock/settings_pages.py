@@ -6,7 +6,13 @@ import threading
 import time
 
 import tkinter as tk
-from tkinter import ttk
+from tkinter import filedialog, ttk
+
+from .app_config import (
+    build_refresh_command,
+    refresh_cmd_from_config,
+    refresh_cmd_status,
+)
 
 from . import checkpoint_scanner as scanner
 from .formatting import human_size
@@ -331,13 +337,58 @@ def page_proxy(app, page):
     ttk.Label(app.advanced_panel, text="代理（可选）").pack(anchor="w")
     proxy_settings.build_proxy_selector(app, app.advanced_panel)
     ttk.Label(app.advanced_panel, text="续链命令（可选）").pack(anchor="w", pady=(16, 0))
-    app.refresh_cmd_var = tk.StringVar(value=str(app._cfg.get("refresh_cmd", "")))
+    app.refresh_cmd_var = tk.StringVar(value=refresh_cmd_from_config(app._cfg))
     app._refresh_command = app.refresh_cmd_var.get()
-    app.refresh_cmd_var.trace_add("write", lambda *_: setattr(
-        app, "_refresh_command", app.refresh_cmd_var.get().strip()))
+    app.refresh_cmd_hint_var = tk.StringVar(value=refresh_cmd_status(app._refresh_command))
+    app.refresh_cmd_var.trace_add("write", lambda *_: _sync_refresh_cmd(app))
     ttk.Entry(app.advanced_panel, textvariable=app.refresh_cmd_var, width=42).pack(fill="x", pady=(6, 4))
+    ttk.Label(app.advanced_panel, textvariable=app.refresh_cmd_hint_var, wraplength=480,
+              style="Muted.Small.TLabel").pack(anchor="w")
+    refresh_actions = ttk.Frame(app.advanced_panel)
+    refresh_actions.pack(anchor="w", pady=(4, 0))
+    ttk.Button(refresh_actions, text="选择脚本…", style="Outline.TButton",
+               command=lambda: pick_refresh_script(app)).pack(side="left")
+    ttk.Button(refresh_actions, text="清空", style="Ghost.TButton",
+               command=lambda: clear_refresh_cmd_field(app)).pack(side="left", padx=(8, 0))
     app._note(app.advanced_panel, app._refresh_help_text(), font="small",
               style="Muted.Small.TLabel", pady=(8, 0))
+
+
+def _sync_refresh_cmd(app, *_args):
+    command = refresh_cmd_from_config({"refresh_cmd": app.refresh_cmd_var.get()})
+    app._refresh_command = command
+    hint_var = getattr(app, "refresh_cmd_hint_var", None)
+    if hint_var is not None:
+        hint_var.set(refresh_cmd_status(command))
+
+
+def pick_refresh_script(app):
+    """打开文件选择器，把选中的脚本拼成续链命令。取消时保留原命令。"""
+    selected = filedialog.askopenfilename(
+        parent=app,
+        title="选择续链脚本",
+        filetypes=[
+            ("续链脚本", "*.py *.ps1 *.bat *.cmd *.exe"),
+            ("Python", "*.py"),
+            ("PowerShell", "*.ps1"),
+            ("批处理", "*.bat *.cmd"),
+            ("可执行文件", "*.exe"),
+            ("所有文件", "*.*"),
+        ],
+    )
+    if not selected:
+        return ""
+    command = build_refresh_command(selected)
+    app.refresh_cmd_var.set(command)
+    _sync_refresh_cmd(app)
+    return command
+
+
+def clear_refresh_cmd_field(app):
+    """清空续链命令输入框。"""
+    app.refresh_cmd_var.set("")
+    _sync_refresh_cmd(app)
+    return ""
 
 
 def page_mirror(app, page):

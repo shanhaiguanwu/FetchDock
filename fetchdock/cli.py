@@ -12,7 +12,7 @@
   python tdm_downloader.py --url https://example.com/manifest.mpd --output D:/Downloads
 
   # 下载源过期自动续链（命令输出最后一行为新地址，可搭配任意取链小工具）
-  python tdm_downloader.py --url https://example.com/file.zip --output D:/Downloads --refresh-cmd "python D:/tools/get_new_link.py"
+  python tdm_downloader.py --url https://example.com/file.zip --output D:/Downloads --refresh-cmd "python refresh_link.py"
 
 命令行参数：
   --url       下载地址（http/https；自动识别 m3u8/mpd）
@@ -30,12 +30,13 @@ import os
 import sys
 import time
 
+from .app_config import DEFAULT_REFRESH_CMD
 from .downloader import MAX_THREADS, MIN_THREADS, make_command_refresh
 from .formatting import human_eta, human_size
 from .task_factory import build_task, detect_kind
 
 
-def run_cli(url, out, threads, rate, kind, proxy="", refresh_cmd=""):
+def run_cli(url, out, threads, rate, kind, proxy="", refresh_cmd=DEFAULT_REFRESH_CMD):
     """命令行进度模式：实时打印 进度/速度/剩余时间，Ctrl+C 安全取消。
 
     下载源过期时：配置了 --refresh-cmd 会自动续链；否则在当前终端提示粘贴
@@ -133,7 +134,7 @@ def main():
                         help="限速 KB/s，0=不限（默认 0）")
     parser.add_argument("--proxy", default="",
                         help="HTTP 代理，如 http://127.0.0.1:7897（默认空=不用）")
-    parser.add_argument("--refresh-cmd", default="",
+    parser.add_argument("--refresh-cmd", default=DEFAULT_REFRESH_CMD,
                         help="下载源过期时自动续链的命令：取其输出最后一行为新的"
                              "下载地址（旧地址经环境变量 TDM_EXPIRED_URL 传入）")
     parser.add_argument("--kind", choices=["http", "hls", "dash", "video"], default="auto",
