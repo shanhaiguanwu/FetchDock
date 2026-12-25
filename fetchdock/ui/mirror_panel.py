@@ -41,7 +41,7 @@ def _on_probe_failed(app, task, exc):
     """探测失败钩子（下载线程调用）：后台测速，结果投递给主线程弹窗。"""
     if not app._mirror_auto or id(task) in app._mirror_prompted:
         return
-    attempt = (task._worker, task.url)
+    attempt = task.attempt_token()
     targets = mirror_source.candidates_for(task.source_url or task.url, task.extra_headers)
     if len(targets) < 2:
         return                        # 无镜像候选：不测速、不弹窗
@@ -74,13 +74,13 @@ def _handle_mirror_prompts(app):
 
 def _can_switch_mirror(app, task, attempt):
     return (task in app.tasks and task.state in ("error", "expired")
-            and (task._worker, task.url) == attempt)
+            and task.attempt_token() == attempt)
 
 
 def _prompt_mirror(app, task, rows, best):
     """弹窗展示测速结果，让用户选择镜像或直连。"""
     label = task.filename or os.path.basename(urllib.parse.urlsplit(task.url).path) or "下载任务"
-    attempt = (task._worker, task.url)
+    attempt = task.attempt_token()
     dropped = task.checkpoint_bytes()
     lines = ["任务「%s」探测失败：" % label,
              redact_log(task.error or "原因未知", task.extra_headers), "", "已对以下来源测速：", ""]
@@ -97,7 +97,7 @@ def _prompt_mirror(app, task, rows, best):
     if dropped > 0:
         lines.append("换源说明：换到镜像后将从头下载，已下载的 %s 将被丢弃。"
                      % human_size(dropped))
-    elif task._has_parts():
+    elif task.has_parts():
         lines.append("换源说明：换到镜像后将从头下载，已有断点文件会被清除，字节数未知。")
     else:
         lines.append("换源说明：当前尚无已下载内容，换源无损失。")
@@ -233,13 +233,18 @@ def _clear_mirror_result(app):
 
 def _handle_expired_tasks(app):
     """轮询发现「源已过期」的任务时弹一次换址提示（不重复打扰）。"""
-    for t in app.tasks:
-        if t.state == "expired":
-            if not getattr(t, "_expired_prompted", False):
-                t._expired_prompted = True
-                app._prompt_new_url(t)
+    prompted = app.__dict__.get("_expired_prompted")
+    if prompted is None:
+        prompted = set()
+        app.__dict__["_expired_prompted"] = prompted
+    prompted.intersection_update(id(task) for task in app.tasks)
+    for task in app.tasks:
+        if task.state == "expired":
+            if id(task) not in prompted:
+                prompted.add(id(task))
+                app._prompt_new_url(task)
         else:
-            t._expired_prompted = False
+            prompted.discard(id(task))
 
 
 def _prompt_new_url(app, task):
@@ -268,15 +273,10 @@ def _supply_new_url(app, show_message, task, url):
         except ValueError as exc:
             show_message(app, "地址无效", str(exc))
             return
+        task.prepare_for_restart()
     else:
         task.url = url
     task.error = None
-    pe = getattr(task, "_pause_evt", None)
-    if pe is not None:
-        pe.set()
-    ce = getattr(task, "_cancel_evt", None)
-    if ce is not None:
-        ce.clear()
     app._log("已提供新的下载地址，将从断点继续: %s" % url)
     if app._running_count() >= app.max_concurrent:
         task.state = "queued"

@@ -203,6 +203,26 @@ class DownloadTask:
     def has_live_worker(self):
         return lifecycle.has_live_worker(self)
 
+    def attempt_token(self):
+        """当前下载尝试令牌；工作线程或地址变化后旧令牌失效。"""
+        return lifecycle.attempt_token(self)
+
+    def has_parts(self):
+        """是否已有可续传的数据（新数据文件或旧版分片）。"""
+        return checkpoint.has_parts(self)
+
+    def prepare_for_restart(self):
+        """复位暂停/取消门控，供替换地址后重新启动或排队。"""
+        return lifecycle.prepare_for_restart(self)
+
+    def persistence_snapshot(self):
+        """返回保存待续任务所需的一致状态快照（线程安全副本）。"""
+        return lifecycle.persistence_snapshot(self)
+
+    def restore_transfer_mode(self, *, use_range=True, degraded=False):
+        """恢复导入断点元数据记录的传输模式标志。"""
+        return lifecycle.restore_transfer_mode(self, use_range=use_range, degraded=degraded)
+
     def start(self):
         """启动下载（异步，立即返回）。"""
         return lifecycle.start(self)
