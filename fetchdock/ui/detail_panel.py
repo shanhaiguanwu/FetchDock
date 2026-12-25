@@ -13,7 +13,8 @@ from ..download_history import HistoryWindow
 from ..downloader import DownloadTask
 from ..raster import clear_shapes, scaled
 from ..transfer import redact_log
-from ..ui_theme import FONTS, Theme, draw_progress
+from .shapes import draw_progress
+from .theme_tokens import FONTS, Theme
 
 
 def _detail_transfer(app):

@@ -30,59 +30,9 @@ import os
 import sys
 import time
 
-from .downloader import DownloadTask, MAX_THREADS, MIN_THREADS, make_command_refresh
-from .hls_downloader import HlsDownloader
-from .dash_downloader import DashDownloader
-
-
-def human_size(n):
-    try:
-        n = float(n)
-    except (TypeError, ValueError):
-        return "-"
-    for unit in ("B", "KB", "MB", "GB", "TB"):
-        if n < 1024 or unit == "TB":
-            return "%.1f %s" % (n, unit)
-        n /= 1024
-    return "-"
-
-
-def human_eta(sec):
-    if sec is None:
-        return "-"
-    sec = int(sec)
-    h, m, s = sec // 3600, (sec % 3600) // 60, sec % 60
-    if h:
-        return "%d:%02d:%02d" % (h, m, s)
-    return "%02d:%02d" % (m, s)
-
-
-def detect_kind(url):
-    low = url.lower().split("#", 1)[0].split("?", 1)[0]
-    if low.endswith(".m3u8"):
-        return "hls"
-    if low.endswith(".mpd"):
-        return "dash"
-    from .video_downloader import is_video_url
-    if is_video_url(url):
-        return "video"
-    return "http"
-
-
-def build_task(url, out, threads, rate, kind, proxy="", refresh=None, on_log=None):
-    """按类型创建下载任务对象。"""
-    if kind == "hls":
-        return HlsDownloader(url, out, max_workers=threads, proxy=proxy,
-                             refresh=refresh, on_log=on_log)
-    if kind == "dash":
-        return DashDownloader(url, out, max_workers=threads, proxy=proxy,
-                              refresh=refresh, on_log=on_log)
-    if kind == "video":
-        from .video_downloader import VideoDownloader
-        return VideoDownloader(url, out, max_workers=threads, max_rate=rate,
-                               proxy=proxy, on_log=on_log)
-    return DownloadTask(url, out, threads=threads, max_rate=rate, proxy=proxy,
-                        refresh=refresh, on_log=on_log)
+from .downloader import MAX_THREADS, MIN_THREADS, make_command_refresh
+from .formatting import human_eta, human_size
+from .task_factory import build_task, detect_kind
 
 
 def run_cli(url, out, threads, rate, kind, proxy="", refresh_cmd=""):

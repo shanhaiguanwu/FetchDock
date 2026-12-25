@@ -15,7 +15,7 @@ import threading
 import time
 from urllib.parse import urlsplit
 from .diagnostics import failure_kind
-from .paths import APP_ROOT
+from .paths import APP_ROOT, detect_ffmpeg
 from .transfer import redact_log
 
 TDM_BIN = str(APP_ROOT / "bin")
@@ -45,11 +45,9 @@ def find_ytdlp():
 
 
 def find_ffmpeg_dir():
-    """定位 ffmpeg 所在目录：优先 TDM Fast bin，其次系统 PATH。"""
-    if os.path.isfile(os.path.join(TDM_BIN, "ffmpeg.exe")):
-        return TDM_BIN
-    w = shutil.which("ffmpeg")
-    return os.path.dirname(w) if w else ""
+    """定位 ffmpeg 所在目录：优先 APP_ROOT/bin，其次系统 PATH。"""
+    executable = detect_ffmpeg()
+    return os.path.dirname(executable) if executable else ""
 
 
 def is_video_url(url):

@@ -20,21 +20,14 @@ HTTP/HTTPS 多线程分段下载核心模块（仿 TDM Fast）
 """
 
 import os
-import re
-import io
-import json
-import time
 import shutil
 import subprocess
 import threading
-import urllib.parse
+import time
 import urllib.request
-import urllib.error
-import ipaddress
-from collections import deque
-from .diagnostics import failure_kind
-from .transfer import redact_log
-from . import mirror_source, tls_backend
+
+# os、shutil、subprocess、urllib.request 在本文件中无直接调用，但既有测试会
+# patch fetchdock.downloader 上的这些名字，因此必须留在模块上。
 from .download.errors import (
     EXPIRY_HTTP_CODES, AntiBotBlockedError, CancelledError, PartialDownloadError,
     RangeNotSupportedError, UrlExpiredError, _WorkerRetired, describe_expiry,
@@ -71,6 +64,22 @@ MIN_THREADS = 1                 # 线程数下限
 EXPIRY_MAX_ATTEMPTS = 3         # 过期类错误的快速重试上限（之后走续链/换址流程）
 MAX_REFRESH_ROUNDS = 30         # 自动续链的最大轮数（防御性上限）
 MAX_REFRESH_STRIKES = 3         # 连续多轮续链均无数据进展时的放弃阈值
+
+__all__ = [
+    "DownloadTask", "FragmentSlots",
+    "CHUNK_SIZE", "MIN_SPLIT_SIZE", "MAX_RETRY", "MAX_THREADS", "MIN_THREADS",
+    "EXPIRY_MAX_ATTEMPTS", "MAX_REFRESH_ROUNDS", "MAX_REFRESH_STRIKES",
+    "EXPIRY_HTTP_CODES", "AntiBotBlockedError", "CancelledError", "PartialDownloadError",
+    "RangeNotSupportedError", "UrlExpiredError", "describe_expiry",
+    "is_expiry_error", "is_expiry_http_error",
+    "DOUBLE_EXT_RE", "ILLEGAL_CHARS", "MAX_FILENAME_LENGTH", "WINDOWS_RESERVED_NAMES",
+    "infer_filename", "parse_content_disposition", "sanitize_filename", "split_stem_ext",
+    "unique_filename",
+    "DEFAULT_UA", "SOCKET_TIMEOUT", "hf_source_url", "http_open", "is_loopback_or_private",
+    "valid_download_url",
+    "make_command_refresh", "run_refresh_hook",
+    "DATA_SUFFIX", "META_SUFFIX", "META_VERSION", "PART_SUFFIX",
+]
 
 class FragmentSlots:
     """HLS/DASH 在分片边界应用线程上限。"""

@@ -18,12 +18,12 @@ import os
 import re
 import math
 import time
-import shutil
 import threading
 import subprocess
 import urllib.parse
 import urllib.request
 from .diagnostics import failure_kind
+from .paths import detect_ffmpeg
 from .transfer import redact_log
 import xml.etree.ElementTree as ET
 
@@ -32,10 +32,6 @@ from .downloader import (DEFAULT_UA, SOCKET_TIMEOUT, CancelledError, FragmentSlo
                         UrlExpiredError, is_expiry_error, run_refresh_hook)
 
 NS = "urn:mpeg:dash:schema:mpd:2011"
-
-
-def detect_ffmpeg():
-    return shutil.which("ffmpeg")
 
 
 def local_name(tag):

@@ -40,7 +40,9 @@
 | `common.py` | 取消状态、徽章样式、下载限制与占位任务 |
 | `theme_tokens.py`、`shapes.py`、`widgets.py`、`dialogs.py` | 主题令牌、形状与进度绘制、ttk 样式应用、对话框与标题栏 |
 
-`fetchdock/gui.py` 保留 `DownloaderApp` 组合根、窗口生命周期、更新与设置入口，并对已拆出的方法保留同名转发；`fetchdock/ui_theme.py` 作为主题兼容门面重新导出原有公开名称。
+`fetchdock/gui.py` 保留 `DownloaderApp` 组合根、窗口生命周期、更新与设置入口，并对已拆出的方法保留同名转发；`fetchdock/ui_theme.py` 作为主题兼容门面重新导出原有公开名称。`fetchdock/ui/` 内部只从 `theme_tokens`、`shapes`、`widgets`、`dialogs` 取主题实现，不再反向导入 `ui_theme` 门面。
+
+`fetchdock/paths.py` 的 `detect_ffmpeg()` 优先查找 `APP_ROOT/bin`，再回退到系统 PATH。HLS、DASH 与视频下载共用它。`fetchdock/task_factory.py` 提供 `detect_kind()` 与 `build_task()`，命令行和桌面队列都通过它创建任务；`fetchdock.gui.detect_kind` 继续指向同一实现，界面仍把该函数作为参数传入。
 
 ## 兼容约定
 
@@ -51,10 +53,14 @@
 
 ## 自动化护栏
 
-`tests/test_architecture.py` 包含三项检查：
+`tests/test_architecture.py` 检查这些边界：
 
-1. 大文件行数预算：`gui.py` ≤ 1200 行、`downloader.py` ≤ 500 行、`ui_theme.py` ≤ 80 行；
-2. `fetchdock/download/` 不导入 `gui`、`ui`、`ui_theme` 等界面模块；
-3. `downloader`、`gui`、`ui_theme` 三个兼容门面保留既有公开导出名称。
+1. 大文件行数预算，按当前基线向上取整到 50 行，避免模块继续膨胀：
+   - `gui.py` ≤ 1200、`downloader.py` ≤ 500、`ui_theme.py` ≤ 80；
+   - `hls_downloader.py` ≤ 500、`dash_downloader.py` ≤ 550、`video_downloader.py` ≤ 350；
+   - `ui/__init__.py` ≤ 50、`ui/bridge_coordinator.py` ≤ 600、`ui/common.py` ≤ 50、`ui/detail_panel.py` ≤ 300、`ui/dialogs.py` ≤ 150、`ui/mirror_panel.py` ≤ 300、`ui/presenter.py` ≤ 250、`ui/queue_interactions.py` ≤ 350、`ui/queue_page.py` ≤ 500、`ui/shapes.py` ≤ 150、`ui/sidebar.py` ≤ 250、`ui/task_queue.py` ≤ 650、`ui/theme_tokens.py` ≤ 150、`ui/widgets.py` ≤ 500。
+2. 下载域不导入 `gui`、`ui`、`ui_theme` 等界面模块。范围包括 `fetchdock/download/`、`downloader.py`、`hls_downloader.py`、`dash_downloader.py` 和 `video_downloader.py`。检查看完整模块路径，因此 `import fetchdock.gui` 与 `from fetchdock.ui import ...` 也会被拒绝。
+3. `fetchdock/ui/*.py` 不反向导入顶层门面 `ui_theme`（含 `from ..ui_theme`、`import fetchdock.ui_theme` 与 `from fetchdock import ui_theme`）。
+4. `downloader`、`gui`、`ui_theme` 三个兼容门面保留既有公开导出名称。
 
 这些检查随 `python -m unittest discover` 一起运行。

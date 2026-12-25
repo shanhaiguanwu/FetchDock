@@ -6,7 +6,8 @@ import time
 from ..formatting import STATE_CN, human_eta, human_size, in_progress, state_label
 from ..raster import clear_shapes, scaled
 from ..transfer import redact_log
-from ..ui_theme import FONTS, draw_progress
+from .shapes import draw_progress
+from .theme_tokens import FONTS
 from .common import LIVE_STYLES
 
 

@@ -19,7 +19,6 @@ import os
 import re
 import sys
 import time
-import shutil
 import struct
 import tempfile
 import threading
@@ -27,6 +26,7 @@ import subprocess
 import urllib.parse
 import urllib.request
 from .diagnostics import failure_kind
+from .paths import detect_ffmpeg
 from .transfer import redact_log
 
 from .downloader import (DEFAULT_UA, SOCKET_TIMEOUT, CancelledError, FragmentSlots,
@@ -44,11 +44,6 @@ SEGMENT_RE = re.compile(r'^([^#\s].*)$', re.MULTILINE)
 MEDIA_SEQ_RE = re.compile(r'#EXT-X-MEDIA-SEQUENCE:(\d+)')
 VARIANT_RE = re.compile(
     r'#EXT-X-STREAM-INF:.*?BANDWIDTH=(\d+).*?\r?\n([^\r\n]+)')
-
-
-def detect_ffmpeg():
-    """检测系统是否安装 ffmpeg，返回可执行文件路径或 None。"""
-    return shutil.which("ffmpeg")
 
 
 class HlsDownloader:

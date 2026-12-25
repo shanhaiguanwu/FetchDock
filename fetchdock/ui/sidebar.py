@@ -8,7 +8,8 @@ from tkinter import ttk
 
 from ..app_version import VERSION
 from ..raster import scaled
-from ..ui_theme import FONTS, image_from_rows, rounded_rows
+from .shapes import image_from_rows, rounded_rows
+from .theme_tokens import FONTS
 from ..window_frame import set_caption_layout
 
 
