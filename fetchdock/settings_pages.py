@@ -1,8 +1,16 @@
 """Settings sub-pages hosted in the main area of the desktop window."""
+import os
+import queue
 import sys
+import threading
+import time
 
 import tkinter as tk
 from tkinter import ttk
+
+from . import checkpoint_scanner as scanner
+from .formatting import human_size
+from .ui.widgets import Scrollbar
 
 
 def build_pages(app):
@@ -37,8 +45,283 @@ def build_pages(app):
 
 
 def page_resume(app, page):
-    ttk.Button(page, text="选择断点文件", style="Outline.TButton",
-               command=app._import_resume_meta).pack(anchor="w")
+    app._resume_candidates = []
+    app._resume_scan_queue = queue.Queue()
+    app._resume_scan_running = False
+    app._resume_scan_pending = False
+    app._resume_scan_generation = 0
+    app._resume_scan_poll_job = None
+    app._resume_list_frame = None
+    app._resume_canvas = None
+
+    actions = ttk.Frame(page)
+    actions.pack(fill="x")
+    app.resume_scan_button = ttk.Button(actions, text="重新扫描", style="Primary.TButton",
+                                        command=lambda: app._scan_resume_checkpoints(True))
+    app.resume_scan_button.pack(side="left")
+    ttk.Button(actions, text="选择断点文件", style="Outline.TButton",
+               command=app._import_resume_meta).pack(side="left", padx=(8, 0))
+
+    app.resume_scan_status_var = tk.StringVar(value="正在扫描本机的断点任务…")
+    ttk.Label(page, textvariable=app.resume_scan_status_var, wraplength=560, justify="left",
+              style="Muted.Small.TLabel").pack(anchor="w", pady=(10, 8))
+
+    host = ttk.Frame(page, style="TableInCard.TFrame", padding=4)
+    host.pack(fill="x")
+    canvas = app._paint(tk.Canvas(host, highlightthickness=0, bd=0, height=64), "card")
+    scrollbar = Scrollbar(host, orient="vertical", command=canvas.yview)
+    canvas.configure(yscrollcommand=scrollbar.set)
+    inner = ttk.Frame(canvas)
+    window = canvas.create_window((0, 0), window=inner, anchor="nw")
+    inner.bind("<Configure>", lambda _event: canvas.configure(scrollregion=canvas.bbox("all")))
+    canvas.bind("<Configure>", lambda event: canvas.itemconfigure(window, width=event.width))
+    canvas.pack(side="left", fill="both", expand=True)
+    scrollbar.pack(side="right", fill="y")
+    app._resume_list_frame = inner
+    app._resume_canvas = canvas
+    render_resume_checkpoints(app)
+    app.after_idle(lambda: app._scan_resume_checkpoints(False))
+
+
+def _resume_task_snapshot(task):
+    try:
+        return {
+            "state": getattr(task, "state", None),
+            "url": getattr(task, "url", None),
+            "output_dir": getattr(task, "output_dir", None),
+            "filename": getattr(task, "filename", None),
+            "final_path": getattr(task, "final_path", None),
+        }
+    except Exception:
+        return None
+
+
+def _resume_scan_args(app, load_tasks, app_data_dir):
+    queue_tasks = []
+    for task in list(getattr(app, "tasks", ()) or ()):
+        snapshot = _resume_task_snapshot(task)
+        if snapshot is not None:
+            queue_tasks.append(snapshot)
+    try:
+        task_records = list(load_tasks() or ()) if callable(load_tasks) else []
+    except Exception:
+        task_records = []
+    scan_dirs = []
+    try:
+        default_dir = app._default_download_dir()
+    except Exception:
+        default_dir = ""
+    try:
+        current_dir = getattr(app, "_download_dir", "") or ""
+        if not current_dir:
+            var = getattr(app, "dir_var", None)
+            current_dir = var.get() if var is not None else ""
+    except Exception:
+        current_dir = ""
+    if not default_dir:
+        default_dir = current_dir or os.path.join(os.path.expanduser("~"), "Downloads")
+    if current_dir:
+        scan_dirs.append(current_dir)
+    history = getattr(app, "download_history", None)
+    history_path = getattr(history, "path", None)
+    if history_path is None and app_data_dir:
+        history_path = os.path.join(app_data_dir, "history.sqlite3")
+    return {"queue_tasks": queue_tasks, "task_records": task_records,
+            "scan_dirs": scan_dirs, "default_dir": default_dir,
+            "history_path": history_path}
+
+
+def start_resume_scan(app, load_tasks, app_data_dir, manual=False):
+    """后台扫描本机可恢复断点任务；完成后由主线程轮询渲染。"""
+    scan_queue = getattr(app, "_resume_scan_queue", None)
+    if scan_queue is None:
+        return
+    if getattr(app, "_resume_scan_running", False):
+        if manual:
+            app._resume_scan_pending = True
+        return
+    args = _resume_scan_args(app, load_tasks, app_data_dir)
+    app._resume_scan_loader = load_tasks
+    app._resume_scan_data_dir = app_data_dir
+    app._resume_scan_running = True
+    app._resume_scan_pending = False
+    generation = int(getattr(app, "_resume_scan_generation", 0)) + 1
+    app._resume_scan_generation = generation
+    status_var = getattr(app, "resume_scan_status_var", None)
+    if status_var is not None:
+        status_var.set("正在扫描本机的断点任务…")
+    button = getattr(app, "resume_scan_button", None)
+    if button is not None:
+        try:
+            button.state(["disabled"])
+        except tk.TclError:
+            pass
+
+    def work():
+        try:
+            candidates = scanner.scan_checkpoints(**args)
+            scan_queue.put(("ok", generation, candidates))
+        except Exception as error:      # 扫描失败不应影响界面
+            scan_queue.put(("error", generation, str(error)))
+
+    app._resume_scan_thread = threading.Thread(target=work, daemon=True, name="resume-scan")
+    app._resume_scan_thread.start()
+    if getattr(app, "_resume_scan_poll_job", None) is None:
+        app._resume_scan_poll_job = app.after(60, lambda: poll_resume_scan(app))
+
+
+def poll_resume_scan(app):
+    app._resume_scan_poll_job = None
+    scan_queue = getattr(app, "_resume_scan_queue", None)
+    if scan_queue is None:
+        return
+    try:
+        outcome, generation, payload = scan_queue.get_nowait()
+    except queue.Empty:
+        if getattr(app, "_resume_scan_running", False):
+            app._resume_scan_poll_job = app.after(60, lambda: poll_resume_scan(app))
+        return
+    app._resume_scan_running = False
+    button = getattr(app, "resume_scan_button", None)
+    if button is not None:
+        try:
+            button.state(["!disabled"])
+        except tk.TclError:
+            pass
+    status_var = getattr(app, "resume_scan_status_var", None)
+    if generation == getattr(app, "_resume_scan_generation", generation):
+        if outcome == "ok":
+            app._resume_candidates = list(payload)
+            render_resume_checkpoints(app)
+            if payload:
+                interrupted = sum(1 for item in payload
+                                  if item.priority == scanner.PRIORITY_DOWNLOADER)
+                if status_var is not None:
+                    status_var.set("找到 %d 个可恢复的断点任务（下载器中断 %d · 历史记录 %d）"
+                                   % (len(payload), interrupted, len(payload) - interrupted))
+            elif status_var is not None:
+                status_var.set("未找到可恢复的断点任务，可用「选择断点文件」手动选择 .tdm.json。")
+        elif status_var is not None:
+            status_var.set("扫描断点任务失败：%s" % payload)
+    if getattr(app, "_resume_scan_pending", False):
+        app._resume_scan_pending = False
+        start_resume_scan(app, getattr(app, "_resume_scan_loader", None),
+                          getattr(app, "_resume_scan_data_dir", None), True)
+
+
+def render_resume_checkpoints(app):
+    """Render scanned candidates into the resume list, refreshing queue flags."""
+    frame = getattr(app, "_resume_list_frame", None)
+    canvas = getattr(app, "_resume_canvas", None)
+    if frame is None:
+        return
+    for child in frame.winfo_children():
+        child.destroy()
+    candidates = scanner.mark_queue_status(
+        list(getattr(app, "_resume_candidates", ()) or ()),
+        getattr(app, "tasks", ()) or ())
+    app._resume_candidates = candidates
+    if not candidates:
+        ttk.Label(frame, text="没有可恢复的断点任务。历史记录与下载目录中的 .tdm.json 会自动出现在这里。",
+                  wraplength=500, justify="left", style="Muted.Small.TLabel").pack(
+            anchor="w", padx=10, pady=12)
+    else:
+        for index, candidate in enumerate(candidates):
+            if index:
+                ttk.Separator(frame, orient="horizontal").pack(fill="x", padx=6)
+            _resume_row(app, frame, candidate)
+    if canvas is not None:
+        height = 64 if not candidates else min(len(candidates) * 62 + 6, 330)
+        canvas.configure(height=height)
+        frame.update_idletasks()
+        canvas.configure(scrollregion=canvas.bbox("all"))
+
+
+def _resume_row(app, parent, candidate):
+    row = ttk.Frame(parent, padding=(10, 7))
+    row.pack(fill="x")
+    left = ttk.Frame(row)
+    left.pack(side="left", fill="x", expand=True)
+    head = ttk.Frame(left)
+    head.pack(fill="x")
+    ttk.Label(head, text=candidate.filename, wraplength=300, justify="left").pack(side="left")
+    badge_style = ("BadgePrimary.TLabel" if candidate.priority == scanner.PRIORITY_DOWNLOADER
+                   else "BadgeOutline.TLabel")
+    ttk.Label(head, text=candidate.source, style=badge_style).pack(side="left", padx=(8, 0))
+    if candidate.in_queue:
+        ttk.Label(head, text="已在队列中", style="BadgeSuccess.TLabel").pack(
+            side="left", padx=(6, 0))
+    summary = "已下载 %s / %s · %.1f%% · %s" % (
+        human_size(candidate.downloaded_bytes), human_size(candidate.total_bytes),
+        candidate.progress_percent,
+        time.strftime("%Y-%m-%d %H:%M", time.localtime(candidate.modified_at)))
+    ttk.Label(left, text=summary, style="Muted.Small.TLabel").pack(anchor="w", pady=(2, 0))
+    ttk.Label(left, text="目录：%s" % candidate.directory, wraplength=410, justify="left",
+              style="Muted.Small.TLabel").pack(anchor="w", pady=(1, 0))
+    if candidate.in_queue:
+        ttk.Button(row, text="定位", style="OutlineSm.TButton",
+                   command=lambda item=candidate: app._locate_resume_task(item)).pack(
+            side="right", padx=(8, 0))
+    else:
+        ttk.Button(row, text="恢复", style="PrimarySm.TButton",
+                   command=lambda item=candidate: app._restore_resume_checkpoint(item)).pack(
+            side="right", padx=(8, 0))
+
+
+def restore_resume_checkpoint(app, candidate, show_message):
+    """把扫描到的断点任务放回队列；已在队列中则定位选中，绝不重复插入。"""
+    tasks = getattr(app, "tasks", ()) or ()
+    existing = scanner.find_queue_task(tasks, candidate)
+    if existing is not None:
+        locate_resume_task(app, existing, show_message)
+        return existing
+    import_file = getattr(app, "_import_checkpoint_file", None)
+    if import_file is None:
+        return None
+    before = len(tasks)
+    task = import_file(candidate.path)
+    if task is None:
+        return None
+    if len(getattr(app, "tasks", ()) or ()) == before:
+        locate_resume_task(app, task, None)
+        return task
+    render_resume_checkpoints(app)
+    status_var = getattr(app, "resume_scan_status_var", None)
+    if status_var is not None:
+        status_var.set("已恢复「%s」并放回下载队列；选中后点击“继续”即可从断点接着下载。"
+                       % candidate.filename)
+    try:
+        app._log("已从断点扫描恢复任务: %s；选中后点击“继续”即可恢复。" % candidate.filename)
+    except Exception:
+        pass
+    return task
+
+
+def locate_resume_task(app, target, show_message=None):
+    """在队列中选中目标断点任务并切回队列页。"""
+    task = target
+    if isinstance(target, scanner.CheckpointCandidate):
+        task = scanner.find_queue_task(getattr(app, "tasks", ()) or (), target)
+    if task is None:
+        if show_message is not None:
+            show_message(app, "任务已不存在", "该断点任务已不在当前队列中，请重新扫描。")
+        return None
+    row = getattr(app, "task_rows", {}).get(id(task))
+    tree = getattr(app, "tree", None)
+    if row is not None and tree is not None:
+        try:
+            tree.selection_set(row)
+            tree.focus(row)
+            tree.see(row)
+            app.selected = row
+        except Exception:
+            pass
+    page_switch = getattr(app, "_select_page", None)
+    if callable(page_switch):
+        page_switch("queue")
+    if show_message is not None:
+        show_message(app, "任务已存在", "该断点任务已经在队列中，已定位并选中。")
+    return task
 
 
 def page_proxy(app, page):

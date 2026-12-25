@@ -185,35 +185,32 @@ def _restore_tasks(app, load_tasks, detect_kind):
         app._log("已恢复 %d 个未完成任务；选中后点击“继续”即可断点续传。" % restored)
 
 
-def _import_resume_meta(app, show_message):
-    """从 HTTP 下载器生成的 .tdm.json 元数据导入一项断点任务。"""
-    path = filedialog.askopenfilename(
-        title="选择断点任务元数据文件",
-        initialdir=app.dir_var.get() or os.path.expanduser("~"),
-        filetypes=[("TDM 断点任务", "*.tdm.json"), ("JSON 文件", "*.json"),
-                   ("所有文件", "*.*")])
-    if not path:
-        return
+def _read_checkpoint_meta(path):
     try:
         with open(path, "r", encoding="utf-8") as f:
             meta = json.load(f)
-        url = str(meta["url"])
-        filename = str(meta["filename"])
-        total = int(meta["total"])
+        url, filename, total = str(meta["url"]), str(meta["filename"]), int(meta["total"])
         threads = max(1, min(64, int(meta.get("threads", 8))))
         if not url.startswith(("http://", "https://")) or not filename or total <= 0:
             raise ValueError("缺少有效的 URL、文件名或文件大小")
+        return meta, url, filename, total, threads
     except (OSError, TypeError, ValueError, KeyError, json.JSONDecodeError) as e:
-        show_message(app, "无法恢复任务", "这不是有效的 .tdm.json 断点文件：\n%s" % e)
-        return
+        raise ValueError(str(e)) from e
 
+
+def _import_checkpoint_file(app, show_message, path):
+    """从 HTTP 下载器生成的 .tdm.json 元数据导入一项断点任务。"""
+    try:
+        meta, url, filename, total, threads = _read_checkpoint_meta(path)
+    except ValueError as e:
+        show_message(app, "无法恢复任务", "这不是有效的 .tdm.json 断点文件：\n%s" % e)
+        return None
     output_dir = os.path.dirname(path)
     for existing in app.tasks:
         if (existing.url == url and existing.output_dir == output_dir
                 and existing.filename == filename):
             show_message(app, "任务已存在", "该断点任务已经在列表中。")
-            return
-
+            return existing
     proxy = app.proxy_var.get().strip()
     task = app._make_task(url, output_dir, threads, 0, "http", filename=filename,
                            proxy=proxy, source_url=meta.get("source_url"))
@@ -225,6 +222,19 @@ def _import_resume_meta(app, show_message):
     app._register_task(task, "http", 0, proxy=proxy, restored=True)
     app._save_pending_tasks()
     app._log("已导入断点任务: %s；选中后点击“继续”即可恢复。" % filename)
+    return task
+
+
+def _import_resume_meta(app, show_message):
+    """手动选择 .tdm.json 断点文件并放回队列（扫描列表的兜底入口）。"""
+    path = filedialog.askopenfilename(
+        title="选择断点任务元数据文件",
+        initialdir=app.dir_var.get() or os.path.expanduser("~"),
+        filetypes=[("TDM 断点任务", "*.tdm.json"), ("JSON 文件", "*.json"),
+                   ("所有文件", "*.*")])
+    if not path:
+        return None
+    return _import_checkpoint_file(app, show_message, path)
 
 
 def _remember_completed_task(app, task):
