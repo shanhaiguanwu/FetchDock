@@ -31,6 +31,8 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 
+from . import native_host
+
 BRIDGE_VERSION = "1.1"
 BRIDGE_DEFAULT_PORT = 16788
 BRIDGE_PORT_TRIES = 10
@@ -256,6 +258,8 @@ class BrowserBridge:
     def ping_info(self):
         info = {"ok": True, "app": "tdm", "bridge": BRIDGE_VERSION,
                 "port": self.port}
+        if self.host in ("127.0.0.1", "localhost", "::1"):
+            info.update(native_host.bridge_paths())
         if self.on_ping is not None:
             try:
                 extra = self.on_ping()

@@ -56,16 +56,63 @@
   document.getElementById("precheck").addEventListener("change", save);
   document.getElementById("auto-start").addEventListener("change", save);
   saveLocation.addEventListener("change", save);
-  document.getElementById("install-command").value = "python native_host.py --install " + chrome.runtime.id;
-  document.getElementById("install-command-packaged").value = '& "D:\\Program Files\\FetchDock\\FetchDockNative.exe" --install ' + chrome.runtime.id;
+  var DEFAULT_SOURCE_CMD = "python native_host.py --install " + chrome.runtime.id;
+  var PLACEHOLDER_PACKAGED_CMD = '& "<FetchDock安装目录>\\FetchDockNative.exe" --install ' + chrome.runtime.id;
+
+  function sanitizePath(value) {
+    return String(value).replace(/"/g, "");
+  }
+
+  function applyDesktopPaths(status) {
+    var sourceField = document.getElementById("install-command");
+    var packagedField = document.getElementById("install-command-packaged");
+    var pathNote = document.getElementById("detected-paths");
+    var hostPath = status && typeof status.native_host_path === "string" ? status.native_host_path.trim() : "";
+    var extDir = status && typeof status.extension_dir === "string" ? status.extension_dir.trim() : "";
+
+    sourceField.value = DEFAULT_SOURCE_CMD;
+    packagedField.value = PLACEHOLDER_PACKAGED_CMD;
+    if (hostPath) {
+      if (/\.py$/i.test(hostPath)) {
+        sourceField.value = 'python "' + sanitizePath(hostPath) + '" --install ' + chrome.runtime.id;
+      } else {
+        packagedField.value = '& "' + sanitizePath(hostPath) + '" --install ' + chrome.runtime.id;
+      }
+    }
+    if (pathNote) {
+      if (hostPath || extDir) {
+        var parts = [];
+        if (hostPath) parts.push("启动器：" + hostPath);
+        if (extDir) parts.push("扩展目录：" + extDir);
+        pathNote.textContent = "已连接桌面端，命令已自动填入实际路径（" + parts.join("；") + "）。";
+      } else {
+        pathNote.textContent = "未检测到运行中的 FetchDock 桌面端，请先启动下载器，或将占位路径替换为实际安装目录。";
+      }
+    }
+  }
+
+  applyDesktopPaths(null);
+  if (chrome.runtime && typeof chrome.runtime.sendMessage === "function") {
+    chrome.runtime.sendMessage({ type: "pingBridge" }, function (response) {
+      if (chrome.runtime.lastError) return;
+      if (response && response.ok && response.status) {
+        applyDesktopPaths(response.status);
+      }
+    });
+  }
+
   document.getElementById("start-downloader").addEventListener("click", function () {
     var button = this, status = document.getElementById("launch-status");
     button.disabled = true;
     status.textContent = "正在启动…";
     chrome.runtime.sendMessage({ type: "startDownloader" }, function (response) {
       button.disabled = false;
-      status.textContent = response && response.ok ? "下载器已就绪" :
-        (response && response.error || "启动失败，请检查本机启动器安装。");
+      if (response && response.ok) {
+        status.textContent = "下载器已就绪";
+        if (response.status) applyDesktopPaths(response.status);
+      } else {
+        status.textContent = (response && response.error) || "启动失败，请检查本机启动器安装。";
+      }
     });
   });
 

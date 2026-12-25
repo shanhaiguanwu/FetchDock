@@ -32,14 +32,14 @@ Name: "chinesesimplified"; MessagesFile: "compiler:Languages\ChineseSimplified.i
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked
-Name: "edgeintegration"; Description: "Microsoft Edge"; GroupDescription: "{cm:BrowserIntegration}"; Check: EdgeInstalled; Flags: unchecked
-Name: "chromeintegration"; Description: "Google Chrome"; GroupDescription: "{cm:BrowserIntegration}"; Check: ChromeInstalled; Flags: unchecked
+Name: "edgeintegration"; Description: "Microsoft Edge"; GroupDescription: "{cm:BrowserIntegration}"; Check: EdgeInstalled
+Name: "chromeintegration"; Description: "Google Chrome"; GroupDescription: "{cm:BrowserIntegration}"; Check: ChromeInstalled
 
 [CustomMessages]
 english.BrowserIntegration=Set up the FetchDock extension in:
 chinesesimplified.BrowserIntegration=选择要设置 FetchDock 扩展的浏览器
-english.BrowserGuide=Copy the path before clicking Finish. In the browser, turn on Developer mode and click Load unpacked. Paste the path to select the whole browser_ext folder that contains manifest.json.
-chinesesimplified.BrowserGuide=先复制路径，再点“完成”。在扩展管理页开启开发人员模式，点击“加载解压缩的扩展”，粘贴路径并选择整个 browser_ext 文件夹（内含 manifest.json）。
+english.BrowserGuide=Copy the path before clicking Finish. In Chrome (chrome://extensions/) or Edge (edge://extensions/), turn on Developer mode, click Load unpacked, paste the path, and select the whole browser_ext folder (containing manifest.json).
+chinesesimplified.BrowserGuide=先复制路径，再点“完成”。在 Chrome（chrome://extensions/）或 Edge（edge://extensions/）扩展管理页开启开发者/开发人员模式，点击“加载已解压的扩展程序 / 加载解压缩的扩展”，粘贴路径并选择整个 browser_ext 文件夹（内含 manifest.json）。
 english.CopyFolderPath=Copy folder path
 chinesesimplified.CopyFolderPath=复制文件夹路径
 english.BrowserRegisterFailed=Could not register the FetchDock launcher for %1. See INSTALL.md in the installation folder.

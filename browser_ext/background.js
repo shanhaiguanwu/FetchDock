@@ -587,9 +587,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
 
   if (msg.type === "startDownloader") {
-    if (sender.id !== chrome.runtime.id || !sender.url ||
-        !sender.url.startsWith(chrome.runtime.getURL(""))) return;
-    transport.ensure().then(port => sendResponse({ ok: true, port }))
+    if (!isOwnPage) return;
+    transport.ensure().then(port => sendResponse({ ok: true, port, status: transport.getStatus() }))
       .catch(e => sendResponse({ ok: false, error: e.message }));
     return true;
   }
@@ -688,7 +687,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.type === "pingBridge") {
     (async () => {
       const port = await findBridgePort();
-      sendResponse({ ok: !!port, port: port });
+      const reply = { ok: !!port, port: port };
+      if (port && isOwnPage) reply.status = transport.getStatus();
+      sendResponse(reply);
     })();
     return true;
   }

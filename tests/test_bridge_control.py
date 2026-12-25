@@ -64,10 +64,22 @@ class BridgeControlTests(unittest.TestCase):
             self.bridge._thread.join(5)          # 等 accept 线程真正退出，避免与下一个用例交错
 
     def test_ping_advertises_bridge_version(self):
+        from fetchdock import native_host
+
         status, body = request(self.port, "GET", "/ping")
         self.assertEqual(status, 200)
         self.assertEqual(body["bridge"], BRIDGE_VERSION)
         self.assertTrue(body["ok"])
+        expected_paths = native_host.bridge_paths()
+        self.assertEqual(body["native_host_path"], expected_paths["native_host_path"])
+        self.assertEqual(body["extension_dir"], expected_paths["extension_dir"])
+
+    def test_ping_omits_local_paths_for_non_loopback_host(self):
+        remote = BrowserBridge(port=0, host="0.0.0.0")
+        info = remote.ping_info()
+        self.assertTrue(info["ok"])
+        self.assertNotIn("native_host_path", info)
+        self.assertNotIn("extension_dir", info)
 
     def test_tasks_returns_snapshot_without_extra_fields(self):
         status, body = request(self.port, "GET", "/tasks")

@@ -71,7 +71,9 @@ function loadBackground(missingHost = false, scanReply = { ok: true, resources: 
       if (url.endsWith("/ping")) {
         if (!ready) throw new Error("offline");
         return { ok: true, json: async () => ({
-          ok: true, app: "tdm", bridge: "1.0", download_capture: captureReply !== null, choose_directory: directorySupport
+          ok: true, app: "tdm", bridge: "1.0", download_capture: captureReply !== null, choose_directory: directorySupport,
+          native_host_path: "C:\\Apps\\FetchDock\\FetchDockNative.exe",
+          extension_dir: "C:\\Apps\\FetchDock\\browser_ext",
         }) };
       }
       const body = JSON.parse(options.body);
@@ -318,4 +320,20 @@ test("download capture follows optional permissions without reloading the extens
   background.setCapturePermission(false);
   await background.capture();
   assert.equal(background.posts.length, 1);
+});
+
+test("pingBridge and startDownloader return desktop paths only to extension own pages", async () => {
+  const background = loadBackground();
+  const started = await background.request({ type: "startDownloader" }, { id: "test", url: "chrome-extension://test/options.html" });
+  assert.equal(started.ok, true);
+  assert.equal(started.status.native_host_path, "C:\\Apps\\FetchDock\\FetchDockNative.exe");
+  assert.equal(started.status.extension_dir, "C:\\Apps\\FetchDock\\browser_ext");
+
+  const ownPing = await background.request({ type: "pingBridge" }, { id: "test", url: "chrome-extension://test/options.html" });
+  assert.equal(ownPing.ok, true);
+  assert.equal(ownPing.status.native_host_path, "C:\\Apps\\FetchDock\\FetchDockNative.exe");
+
+  const foreignPing = await background.request({ type: "pingBridge" }, { id: "test", url: "https://example.test/" });
+  assert.equal(foreignPing.ok, true);
+  assert.equal(foreignPing.status, undefined);
 });

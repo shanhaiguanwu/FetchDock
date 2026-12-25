@@ -86,12 +86,99 @@ def page_theme(app, page):
 
 def page_bridge(app, page):
     switch_row(page, "开启浏览器增强", app.bridge_var, app._on_bridge_toggle, pady=(0, 0))
-    ttk.Label(page, textvariable=app.bridge_status_var, wraplength=480,
+    ttk.Label(page, textvariable=app.bridge_status_var, wraplength=520,
+              style="Muted.Small.TLabel").pack(anchor="w", pady=(6, 0))
+
+    ttk.Separator(page, orient="horizontal").pack(fill="x", pady=(14, 14))
+    ttk.Label(page, text="本机启动器（Native Host）自检", style="Section.TLabel").pack(anchor="w")
+
+    app._native_host_rows = {}
+    status_box = ttk.Frame(page)
+    status_box.pack(fill="x", pady=(8, 0))
+    for key, label in (("chrome", "Google Chrome"), ("edge", "Microsoft Edge")):
+        row = ttk.Frame(status_box)
+        row.pack(fill="x", pady=(0, 6))
+        head = ttk.Frame(row)
+        head.pack(fill="x")
+        ttk.Label(head, text=label).pack(side="left")
+        badge_var = tk.StringVar(value="待检测")
+        badge = ttk.Label(head, textvariable=badge_var, style="BadgeOutline.TLabel")
+        badge.pack(side="right")
+        detail_var = tk.StringVar(value="")
+        ttk.Label(row, textvariable=detail_var, wraplength=520, justify="left",
+                  style="Muted.Small.TLabel").pack(anchor="w", pady=(2, 0))
+        app._native_host_rows[key] = {"badge": badge, "badge_var": badge_var, "detail_var": detail_var}
+
+    ttk.Label(page, text="当前扩展目录", style="Muted.Small.TLabel").pack(anchor="w", pady=(8, 2))
+    app.ext_dir_var = tk.StringVar(value="")
+    ttk.Entry(page, textvariable=app.ext_dir_var, state="readonly", width=56).pack(fill="x")
+    app.ext_id_var = tk.StringVar(value="")
+    ttk.Label(page, textvariable=app.ext_id_var, wraplength=520,
+              style="Muted.Small.TLabel").pack(anchor="w", pady=(6, 0))
+
+    actions = ttk.Frame(page)
+    actions.pack(anchor="w", pady=(12, 0))
+    ttk.Button(actions, text="一键注册 / 修复启动器", style="Primary.TButton",
+               command=app._register_native_host).pack(side="left")
+    ttk.Button(actions, text="重新检测", style="Ghost.TButton",
+               command=app._refresh_native_host_status).pack(side="left", padx=(8, 0))
+    ttk.Button(actions, text="复制扩展目录", style="Outline.TButton",
+               command=app._copy_extension_dir).pack(side="left", padx=(8, 0))
+    ttk.Button(actions, text="打开扩展目录", style="Outline.TButton",
+               command=app._open_extension_dir).pack(side="left", padx=(8, 0))
+
+    app.native_host_feedback_var = tk.StringVar(value="")
+    ttk.Label(page, textvariable=app.native_host_feedback_var, wraplength=520, justify="left",
               style="Muted.Small.TLabel").pack(anchor="w", pady=(8, 0))
+
+    ttk.Separator(page, orient="horizontal").pack(fill="x", pady=(12, 12))
+    app._note(
+        page,
+        "Chrome / Edge 快速加载步骤：\n"
+        "1. 点上方「复制扩展目录」，再打开 chrome://extensions/ 或 edge://extensions/\n"
+        "2. 开启「开发者模式 / 开发人员模式」，点「加载已解压的扩展程序 / 加载解压缩的扩展」\n"
+        "3. 粘贴路径并选择整个 browser_ext 文件夹；扩展 ID 已固定，安装目录变更只需点上方一键修复。",
+        font="small", width=520, style="Muted.Small.TLabel", pady=(0, 0),
+    )
+    app._refresh_native_host_status()
+
+
+def render_native_host_status(app, report):
+    """Apply native_host.inspect_registration() report to the bridge settings widgets."""
+    if not isinstance(report, dict):
+        return
+    if hasattr(app, "ext_dir_var"):
+        app.ext_dir_var.set(str(report.get("extension_dir") or ""))
+    if hasattr(app, "ext_id_var"):
+        ext_id = report.get("extension_id") or ""
+        tag = "固定扩展 ID" if report.get("extension_id_fixed") else "扩展 ID"
+        app.ext_id_var.set("%s：%s" % (tag, ext_id) if ext_id else "")
+    rows = getattr(app, "_native_host_rows", None) or {}
+    browsers = report.get("browsers") or {}
+    style_map = {
+        "ok": "BadgeSuccess.TLabel",
+        "stale": "BadgeDestructive.TLabel",
+        "unregistered": "BadgeOutline.TLabel",
+        "unsupported": "Badge.TLabel",
+    }
+    for key, widgets in rows.items():
+        info = browsers.get(key) or {}
+        status = info.get("status") or "unregistered"
+        widgets["badge_var"].set(info.get("status_text") or "未知")
+        widgets["badge"].configure(style=style_map.get(status, "BadgeOutline.TLabel"))
+        widgets["detail_var"].set(info.get("detail") or "")
 
 
 def page_bridge_help(app, page):
-    app._note(page, app._bridge_help_text(), pady=(0, 0))
+    app._note(page, app._bridge_help_text(), width=520, pady=(0, 0))
+    actions = ttk.Frame(page)
+    actions.pack(anchor="w", pady=(16, 0))
+    ttk.Button(actions, text="复制扩展目录", style="Outline.TButton",
+               command=app._copy_extension_dir).pack(side="left")
+    ttk.Button(actions, text="打开扩展目录", style="Outline.TButton",
+               command=app._open_extension_dir).pack(side="left", padx=(8, 0))
+    ttk.Button(actions, text="启动器自检与修复", style="Primary.TButton",
+               command=lambda: app._open_settings("bridge")).pack(side="left", padx=(8, 0))
 
 
 def page_tls(app, page):

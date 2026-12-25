@@ -1,4 +1,5 @@
 """FetchDock native host: fixed GUI launch and bounded cloud API requests."""
+import base64
 import contextlib
 import hashlib
 import json
@@ -15,6 +16,10 @@ from .paths import APP_ROOT as ROOT
 
 HOST_NAME = "com.tdm.downloader"
 WINDOWS_BROWSERS = {"edge": r"Microsoft\Edge", "chrome": r"Google\Chrome"}
+BROWSER_LABELS = {"chrome": "Google Chrome", "edge": "Microsoft Edge"}
+_HEX_TO_EXT_ID = str.maketrans("0123456789abcdef", "abcdefghijklmnop")
+_EXT_ID_RE = re.compile(r"[a-p]{32}")
+_ORIGIN_RE = re.compile(r"chrome-extension://[a-p]{32}/")
 
 
 @contextlib.contextmanager
@@ -125,28 +130,237 @@ def serve(input_stream, output_stream):
     emit(result)
 
 
+def extension_id_from_key(key):
+    """Derive Chrome/Edge extension ID from a manifest Base64 DER public key."""
+    if not isinstance(key, str):
+        raise ValueError("manifest key must be a base64 string")
+    cleaned = "".join(key.split())
+    if not cleaned:
+        raise ValueError("manifest key is empty")
+    try:
+        der = base64.b64decode(cleaned, validate=True)
+    except Exception as exc:
+        raise ValueError("invalid base64 manifest key") from exc
+    if not der:
+        raise ValueError("manifest key decoded to empty bytes")
+    digest = hashlib.sha256(der).hexdigest()[:32]
+    return digest.translate(_HEX_TO_EXT_ID)
+
+
+def manifest_extension_id(manifest_path=None):
+    """Read manifest.json and return the fixed key-derived extension ID, or None."""
+    path = Path(manifest_path) if manifest_path is not None else (ROOT / "browser_ext" / "manifest.json")
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    key = data.get("key")
+    if not isinstance(key, str) or not key.strip():
+        return None
+    try:
+        return extension_id_from_key(key)
+    except ValueError:
+        return None
+
+
 def unpacked_extension_id(path):
     # Chromium hashes the raw Windows path (UTF-16LE) after uppercasing its drive.
     value = str(path)
     if len(value) >= 2 and value[1] == ":":
         value = value[0].upper() + value[1:]
     digest = hashlib.sha256(value.encode("utf-16-le", errors="surrogatepass")).hexdigest()[:32]
-    return digest.translate(str.maketrans("0123456789abcdef", "abcdefghijklmnop"))
+    return digest.translate(_HEX_TO_EXT_ID)
 
 
-def install(extension_ids, browser=None):
+def extension_dir(root=None):
+    return (Path(root) if root is not None else ROOT) / "browser_ext"
+
+
+def native_host_path(root=None):
+    base = Path(root) if root is not None else ROOT
+    if getattr(sys, "frozen", False):
+        return base / "FetchDockNative.exe"
+    return base / "native_host.py"
+
+
+def expected_launcher_path(root=None):
+    base = Path(root) if root is not None else ROOT
+    if getattr(sys, "frozen", False):
+        return (base / "FetchDockNative.exe").resolve()
+    return (base / ".native-host" / "launch.cmd").resolve()
+
+
+def bridge_paths(root=None):
+    return {
+        "native_host_path": str(native_host_path(root)),
+        "extension_dir": str(extension_dir(root)),
+    }
+
+
+def primary_extension_id(root=None):
+    ext_dir = extension_dir(root)
+    return manifest_extension_id(ext_dir / "manifest.json") or unpacked_extension_id(ext_dir)
+
+
+def default_extension_ids(root=None):
+    ext_dir = extension_dir(root)
+    manifest = ext_dir / "manifest.json"
+    if not manifest.is_file():
+        return []
+    ids = []
+    fixed = manifest_extension_id(manifest)
+    if fixed:
+        ids.append(fixed)
+    legacy = unpacked_extension_id(ext_dir)
+    if legacy not in ids:
+        ids.append(legacy)
+    return ids
+
+
+def _read_existing_origins(manifest_path):
+    try:
+        data = json.loads(Path(manifest_path).read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError):
+        return []
+    if not isinstance(data, dict):
+        return []
+    raw = data.get("allowed_origins")
+    if not isinstance(raw, list):
+        return []
+    return [item for item in raw if isinstance(item, str) and _ORIGIN_RE.fullmatch(item)]
+
+
+def _same_path(left, right):
+    if not left or not right:
+        return False
+    try:
+        a = os.path.normcase(os.path.normpath(str(Path(left).resolve())))
+        b = os.path.normcase(os.path.normpath(str(Path(right).resolve())))
+        return a == b
+    except OSError:
+        return (os.path.normcase(os.path.normpath(str(left)))
+                == os.path.normcase(os.path.normpath(str(right))))
+
+
+def inspect_registration(browser=None, root=None):
+    """Inspect HKCU Native Messaging Host registration for Chrome and Edge."""
+    base = Path(root) if root is not None else ROOT
+    ext_dir = extension_dir(base)
+    fixed_id = manifest_extension_id(ext_dir / "manifest.json")
+    primary_id = fixed_id or unpacked_extension_id(ext_dir)
+    expected_manifest = (base / ".native-host" / (HOST_NAME + ".json")).resolve()
+    expected_launcher = expected_launcher_path(base)
+    expected_origin = "chrome-extension://%s/" % primary_id
+    targets = (browser,) if browser else ("chrome", "edge")
+    browsers = {}
+    if os.name != "nt":
+        for name in targets:
+            browsers[name] = {
+                "label": BROWSER_LABELS.get(name, name),
+                "status": "unsupported",
+                "status_text": "仅支持 Windows",
+                "registered_path": "",
+                "detail": "当前系统不支持 Windows 注册表自检。",
+            }
+    else:
+        import winreg
+        manifest_data = None
+        manifest_error = ""
+        if expected_manifest.is_file():
+            try:
+                parsed = json.loads(expected_manifest.read_text(encoding="utf-8"))
+                if isinstance(parsed, dict):
+                    manifest_data = parsed
+                else:
+                    manifest_error = "本地启动器清单格式无效"
+            except (OSError, UnicodeDecodeError, ValueError):
+                manifest_error = "本地启动器清单无法读取或已损坏"
+        else:
+            manifest_error = "缺少本地启动器清单文件"
+        for name in targets:
+            browser_key = WINDOWS_BROWSERS[name]
+            reg_path = r"Software\%s\NativeMessagingHosts\%s" % (browser_key, HOST_NAME)
+            registered = ""
+            try:
+                with winreg.OpenKey(winreg.HKEY_CURRENT_USER, reg_path) as key:
+                    value, _ = winreg.QueryValueEx(key, "")
+                    registered = value.strip() if isinstance(value, str) else ""
+            except OSError:
+                registered = ""
+            if not registered:
+                info = {
+                    "status": "unregistered",
+                    "status_text": "未注册",
+                    "registered_path": "",
+                    "detail": "尚未注册本机启动器，点击「一键注册 / 修复」即可完成。",
+                }
+            elif not _same_path(registered, expected_manifest):
+                info = {
+                    "status": "stale",
+                    "status_text": "指向旧路径",
+                    "registered_path": registered,
+                    "detail": "当前注册指向其他目录：%s" % registered,
+                }
+            elif manifest_data is None:
+                info = {
+                    "status": "stale",
+                    "status_text": "配置需修复",
+                    "registered_path": registered,
+                    "detail": manifest_error,
+                }
+            elif not _same_path(manifest_data.get("path"), expected_launcher):
+                info = {
+                    "status": "stale",
+                    "status_text": "指向旧路径",
+                    "registered_path": registered,
+                    "detail": "启动器目标不匹配当前程序：%s" % (manifest_data.get("path") or "空"),
+                }
+            elif expected_origin not in _read_existing_origins(expected_manifest):
+                info = {
+                    "status": "stale",
+                    "status_text": "指向旧路径",
+                    "registered_path": registered,
+                    "detail": "启动器清单缺少当前扩展 ID，点击「一键注册 / 修复」更新。",
+                }
+            else:
+                info = {
+                    "status": "ok",
+                    "status_text": "已注册且匹配当前路径",
+                    "registered_path": registered,
+                    "detail": str(expected_launcher),
+                }
+            info["label"] = BROWSER_LABELS.get(name, name)
+            browsers[name] = info
+    return {
+        "extension_dir": str(ext_dir),
+        "extension_id": primary_id,
+        "extension_id_fixed": fixed_id is not None,
+        "manifest_path": str(expected_manifest),
+        "launcher_path": str(expected_launcher),
+        "browsers": browsers,
+    }
+
+
+def install(extension_ids=None, browser=None):
     if os.name != "nt":
         raise SystemExit("当前安装器支持 Windows Chrome/Edge。")
-    if not extension_ids and (ROOT / "browser_ext" / "manifest.json").is_file():
-        extension_ids = [unpacked_extension_id(ROOT / "browser_ext")]
-    if not extension_ids or any(not re.fullmatch("[a-p]{32}", value) for value in extension_ids):
+    ids = list(extension_ids or [])
+    if not ids:
+        ids = default_extension_ids(ROOT)
+    else:
+        fixed = manifest_extension_id(ROOT / "browser_ext" / "manifest.json")
+        if fixed and fixed not in ids:
+            ids.append(fixed)
+    if not ids or any(not _EXT_ID_RE.fullmatch(value) for value in ids):
         raise SystemExit("请提供扩展设置页显示的 32 位扩展 ID。")
     import winreg
     import tkinter  # Fail before registering an interpreter unable to run the GUI.
     directory = ROOT / ".native-host"
     directory.mkdir(exist_ok=True)
     if getattr(sys, "frozen", False):
-        launcher = Path(sys.executable).resolve()
+        launcher = expected_launcher_path(ROOT)
     else:
         launcher = directory / "launch.cmd"
         # cmd expands percent signs even inside quotes.
@@ -155,9 +369,9 @@ def install(extension_ids, browser=None):
         launcher.write_text('@echo off\nchcp 65001 >nul\n"%s" -u "%s" %%*\n' % (python, script),
                             encoding="utf-8")
     manifest_path = directory / (HOST_NAME + ".json")
-    origins = {"chrome-extension://%s/" % value for value in extension_ids}
+    origins = {"chrome-extension://%s/" % value for value in ids}
     if manifest_path.exists():
-        origins.update(json.loads(manifest_path.read_text(encoding="utf-8")).get("allowed_origins", []))
+        origins.update(_read_existing_origins(manifest_path))
     manifest = {"name": HOST_NAME, "description": "Start the local multi-thread downloader",
                 "path": str(launcher), "type": "stdio", "allowed_origins": sorted(origins)}
     manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -167,6 +381,7 @@ def install(extension_ids, browser=None):
                               r"Software\%s\NativeMessagingHosts\%s" % (browser_key, HOST_NAME)) as key:
             winreg.SetValueEx(key, "", 0, winreg.REG_SZ, str(manifest_path))
     print("已为当前用户注册浏览器启动器，无需管理员权限。")
+    return manifest_path
 
 
 def main():

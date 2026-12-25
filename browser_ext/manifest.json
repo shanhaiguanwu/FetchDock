@@ -2,6 +2,7 @@
   "manifest_version": 3,
   "name": "FetchDock",
   "version": "2.0.16",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAvjUgJ7XNY6sL8Rap9b5Mlxs6Q/HUvO0cuQ291Y9PDlqsIZ7/SWrWXFwga57soWGPoU7I5NtZ0EZl34H5me57xad1XrMAAVdTdkMvvtUC16CWCBVARkXoamO5IvB3jXPmU1eskNE6Hx8tol4mtYDWOir/9LwDRf/NgHUChUNLTN5DWgjLYBxffNfU8YZVLXyAsVPpbCW2fH3F/LcEmEOFN2xWv6wzAeau4rg7U9a/pWCLEs47XBHtaJPG9FAgYFmstqlbt+/SDLBwUw3NWVjxDuEdA2FhgmYt3/IJKaPIoIKnuA9GTzbFmDl5Drpie3ldGhx9IwniDd166f/8AU5X5wIDAQAB",
   "description": "自动接管浏览器文件下载，支持网盘取链、网页资源抓取与本机下载。",
   "icons": {
     "16": "icons/icon16.png",

@@ -32,7 +32,8 @@ from .download_history import DownloadHistory
 from .formatting import STATE_CN, human_eta, human_size, in_progress, state_label
 from .icons import icon_image
 from .paths import APP_ROOT
-from .settings_pages import build_pages as _build_settings_pages
+from .settings_pages import (build_pages as _build_settings_pages,
+                             render_native_host_status as _render_native_host_status)
 from .task_factory import detect_kind
 from .ui import (bridge_coordinator, detail_panel, mirror_panel, presenter,
                  queue_interactions, queue_page, sidebar, task_queue, update_controller)
@@ -464,6 +465,8 @@ class DownloaderApp(tk.Tk):
             self._paint_nav_row(name)
         if key == "queue":
             self._schedule_queue_density()
+        elif key == "bridge":
+            self._refresh_native_host_status()
 
     def _open_settings(self, key):
         self._select_page(key)
@@ -609,15 +612,21 @@ class DownloaderApp(tk.Tk):
         )
 
     def _bridge_help_text(self):
+        from . import native_host
+        ext_dir = native_host.extension_dir(APP_ROOT)
+        ext_id = native_host.primary_extension_id(APP_ROOT)
         return (
-            "开启后，FetchDock 扩展可发送右键下载、网盘和自动接管的任务。\n\n"
-            "1. 打开浏览器扩展管理页（Chrome 地址栏输入 chrome://extensions/）\n"
-            "2. 打开右上角「开发者模式」开关\n"
-            "3. 点「加载已解压的扩展程序」，选择本程序目录下的：\n"
+            "开启「浏览器增强」后，FetchDock 扩展可发送右键下载、网盘和自动接管的任务。\n\n"
+            "1. 打开浏览器扩展管理页：\n"
+            "   • Google Chrome：地址栏输入 chrome://extensions/\n"
+            "   • Microsoft Edge：地址栏输入 edge://extensions/\n"
+            "2. 打开「开发者模式」（Edge 为「开发人员模式」）开关。\n"
+            "3. 点击「加载已解压的扩展程序」（Edge 为「加载解压缩的扩展」），选择整个文件夹：\n"
             "   %s\n"
-            "4. 在扩展选项开启「自动接管浏览器下载」并授权。\n\n"
-            "详细步骤见该目录里的「安装说明.md」。"
-            % (APP_ROOT / "browser_ext")
+            "4. 扩展 ID 已固定为：%s（更换安装目录后 ID 保持不变）。\n"
+            "5. 在本程序「浏览器增强」页点击「一键注册 / 修复启动器」，再于扩展选项开启「自动接管浏览器下载」并授权。\n\n"
+            "详细说明见扩展目录内的「安装说明.md」。"
+            % (ext_dir, ext_id)
         )
 
     def _toggle_log(self):
@@ -886,6 +895,40 @@ class DownloaderApp(tk.Tk):
 
     def _show_bridge_help(self):
         return bridge_coordinator._show_bridge_help(self)
+
+    def _refresh_native_host_status(self):
+        report = bridge_coordinator._inspect_native_host(self)
+        _render_native_host_status(self, report)
+        return report
+
+    def _register_native_host(self, browser=None):
+        ok, message = bridge_coordinator._register_native_host(self, browser=browser)
+        if hasattr(self, "native_host_feedback_var"):
+            self.native_host_feedback_var.set(message)
+        self._log("本机启动器注册：%s" % message)
+        self._refresh_native_host_status()
+        if not ok:
+            show_message(self, "启动器注册失败", message)
+        return ok
+
+    def _copy_extension_dir(self):
+        path = (self.ext_dir_var.get().strip() if hasattr(self, "ext_dir_var")
+                else "") or str(APP_ROOT / "browser_ext")
+        self.clipboard_clear()
+        self.clipboard_append(path)
+        self.update_idletasks()
+        if hasattr(self, "native_host_feedback_var"):
+            self.native_host_feedback_var.set("已复制扩展目录路径：%s" % path)
+
+    def _open_extension_dir(self):
+        path = (self.ext_dir_var.get().strip() if hasattr(self, "ext_dir_var")
+                else "") or str(APP_ROOT / "browser_ext")
+        if not os.path.isdir(path) or not self._open_path(path):
+            show_message(self, "无法打开扩展目录", "未找到扩展目录：%s" % path)
+            return False
+        if hasattr(self, "native_host_feedback_var"):
+            self.native_host_feedback_var.set("已在资源管理器中打开扩展目录。")
+        return True
 
     # -------------------- 桥接：任务快照与远程操作 --------------------
 

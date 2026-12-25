@@ -11,7 +11,7 @@ from concurrent.futures import Future
 from pathlib import Path
 from tkinter import filedialog
 
-from .. import tls_backend
+from .. import native_host, tls_backend
 from ..app_version import VERSION
 from ..aria2_rpc import Aria2Service
 from .. import downloader
@@ -65,6 +65,18 @@ def _on_bridge_toggle(app):
 
 def _show_bridge_help(app):
     app._open_settings("bridge_help")
+
+
+def _inspect_native_host(app):
+    return native_host.inspect_registration()
+
+
+def _register_native_host(app, browser=None):
+    try:
+        native_host.install([], browser=browser)
+    except (SystemExit, Exception) as exc:
+        return False, str(exc) or "注册失败"
+    return True, "已为当前用户完成 Chrome / Edge 启动器注册。"
 
 
 def _start_bridge(app):
@@ -521,6 +533,7 @@ def _process_bridge_queue(app):
             "tasks_running": app._running_count(),
             "desktop_version": VERSION,
             "extension_version": app._extension_version,
+            **native_host.bridge_paths(),
         }
     except Exception:
         pass
